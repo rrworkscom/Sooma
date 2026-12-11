@@ -16,7 +16,7 @@ $sessionUser = $_SESSION['user'] ?? [];
 $userId      = (int) ($sessionUser['id'] ?? $sessionUser['user_id'] ?? 0);
 
 if ($userId <= 0) {
-    header('Location: ../login-regist/index.php?page=login');
+    header('Location: ../login-regist/entry.php?page=login');
     exit;
 }
 
@@ -167,8 +167,8 @@ foreach ($dbRows as $r) {
     if (in_array($rejectKey, ['wrong_receipt', 'insufficient_funds'], true)) {
         $retryUrl   = './payment.php?id=' . (int) $r['id'];
         $retryLabel = ($rejectKey === 'wrong_receipt')
-            ? 'Upload Receipt Baru'
-            : 'Transfer Kekurangan & Upload Receipt';
+            ? 'Upload New Receipt'
+            : 'Transfer the Remaining & Upload the Receipt';
     }
 
     $attStmt->execute([':bid' => $r['id']]);
@@ -415,7 +415,7 @@ $navbar_profile_href = 'profile.php';
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=Montserrat+Alternates:wght@400&family=Poppins:wght@400;500;700&display=swap" rel="stylesheet">
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
-    <link rel="stylesheet" href="../assets/css/navbar.css">
+    <link rel="stylesheet" href="../assets/css/header.css">
     <link rel="stylesheet" href="../assets/css/profile-transaction.css">
     <link rel="stylesheet" href="../assets/css/footer.css">
 </head>
@@ -620,11 +620,6 @@ $navbar_profile_href = 'profile.php';
 
                             <div class="attendee-box">
                                 <div class="attendee-box__list" data-list="attendees"></div>
-
-                                <div class="attendee-row attendee-row--add">
-                                    <img src="../assets/icons/modal-plus.svg" alt="" width="10" height="10">
-                                    <span>-</span>
-                                </div>
                             </div>
                         </li>
 

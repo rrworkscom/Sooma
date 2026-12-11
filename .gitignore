@@ -1,2 +1,5 @@
 login-regist/.env
-/vendor/
+vendor
+uploads/receipts/
+package-lock.json
+package.json

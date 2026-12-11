@@ -1,4 +1,3 @@
-/* ---- Mobile Navigation ---- */
 const navToggle = document.querySelector('.nav-toggle');
 const mainNav = document.querySelector('.main-nav');
 
@@ -17,7 +16,6 @@ if (navToggle && mainNav) {
 }
 
 
-/* ---- Active Navigation on Scroll ---- */
 const sections = document.querySelectorAll(
   '#home, #about, #classes, #offers, #timetable, #contact'
 );
@@ -53,7 +51,6 @@ if (sections.length && navLinks.length) {
 }
 
 
-/* ---- Studio Gallery Carousel ---- */
 (() => {
   const gallery = document.querySelector('.studio-gallery');
 
@@ -76,24 +73,19 @@ if (sections.length && navLinks.length) {
 
   if (images.length !== 3) return;
 
-  // Add a common class to all gallery images.
   images.forEach(image => {
     image.classList.add('gallery-photo');
   });
 
   let isAnimating = false;
 
-  // Change the visual role of an image.
   function setImageRole(image, role) {
     image.classList.remove(...roleClasses);
     image.classList.add(`gallery-${role}`);
   }
 
-  // Rotate image positions after the animation finishes.
   function finishMove(direction) {
 
-    // Get the current image elements based on their visual positions.
-    // This is important because their positions change after every click.
     const leftImage = gallery.querySelector('.gallery-left');
     const mainImage = gallery.querySelector('.gallery-main');
     const rightImage = gallery.querySelector('.gallery-right');
@@ -172,7 +164,6 @@ if (sections.length && navLinks.length) {
       finishMove(direction);
     }
 
-    // Listen for the end of the CSS transform transition.
     if (centerImage) {
 
       centerImage.addEventListener('transitionend', event => {
@@ -188,13 +179,11 @@ if (sections.length && navLinks.length) {
 
     }
 
-    // Fallback in case transitionend does not fire.
     fallbackTimer = window.setTimeout(
       completeAnimation,
       950
     );
 
-    // Start the animation on the next browser frame.
     window.requestAnimationFrame(() => {
 
       gallery.classList.add(
@@ -205,15 +194,11 @@ if (sections.length && navLinks.length) {
   }
 
 
-  // LEFT ARROW:
-  // The left image moves to the center and becomes larger.
   previousButton.addEventListener('click', () => {
     moveGallery('prev');
   });
 
 
-  // RIGHT ARROW:
-  // The right image moves to the center and becomes larger.
   nextButton.addEventListener('click', () => {
     moveGallery('next');
   });
@@ -242,7 +227,6 @@ if (voucherModal && openOfferButtons.length) {
   let isVoucherClaimed = false;
 
 
-  // Display voucher before being claimed.
   function renderUnclaimedState(title, detail, code) {
 
     pendingVoucherCode = code;
@@ -268,7 +252,6 @@ if (voucherModal && openOfferButtons.length) {
   }
 
 
-  // Display voucher after being claimed.
   function renderClaimedState(code) {
 
     isVoucherClaimed = true;
@@ -288,7 +271,6 @@ if (voucherModal && openOfferButtons.length) {
   }
 
 
-  // Close voucher modal.
   function closeVoucherModal() {
 
     voucherModal.classList.remove('is-open');
@@ -344,7 +326,6 @@ if (voucherModal && openOfferButtons.length) {
 
       renderClaimedState(pendingVoucherCode);
 
-      // Copy voucher code to clipboard.
       if (navigator.clipboard) {
 
         navigator.clipboard
@@ -376,11 +357,9 @@ if (voucherModal && openOfferButtons.length) {
   });
 
 
-  // Close modal using close button.
   voucherClose?.addEventListener('click', closeVoucherModal);
 
 
-  // Close modal when clicking outside the modal content.
   voucherModal.addEventListener('click', event => {
 
     if (event.target === voucherModal) {
@@ -390,7 +369,6 @@ if (voucherModal && openOfferButtons.length) {
   });
 
 
-  // Close modal using Escape key.
   document.addEventListener('keydown', event => {
 
     if (

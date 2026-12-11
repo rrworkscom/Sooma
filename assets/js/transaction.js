@@ -19,7 +19,7 @@
     var adminNoteRow = document.getElementById('modalAdminNoteRow');
     var openBtns     = document.querySelectorAll('.js-show-details[data-id]');
 
-    var USER_ICON = '../assets/icons/modal-user.svg';
+    var USER_ICON = '../assets/images/user.svg';
     var lastFocus = null;
     var pressedOnBackdrop = false;
 
