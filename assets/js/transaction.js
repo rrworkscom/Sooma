@@ -12,12 +12,20 @@
         console.warn('[transaction.js] Data transaksi tidak valid:', err);
     }
 
-    var modal        = overlay.querySelector('.modal');
-    var body         = overlay.querySelector('.modal-body');
-    var closeBtn     = overlay.querySelector('.modal__close');
-    var attendees    = overlay.querySelector('[data-list="attendees"]');
-    var adminNoteRow = document.getElementById('modalAdminNoteRow');
-    var openBtns     = document.querySelectorAll('.js-show-details[data-id]');
+    var modal              = overlay.querySelector('.modal');
+    var body               = overlay.querySelector('.modal-body');
+    var closeBtn           = overlay.querySelector('.modal__close');
+    var attendees          = overlay.querySelector('[data-list="attendees"]');
+    var adminNoteRow       = document.getElementById('modalAdminNoteRow');
+    var rejectActionWrap   = document.getElementById('modalRejectActionWrap');
+    var rejectActionBtn    = document.getElementById('modalRejectActionBtn');
+    var reschedRow         = document.getElementById('modalRescheduleRow');
+    var reschedInitial     = document.getElementById('modalRescheduleInitial');
+    var receiptPreviewWrap = document.getElementById('modalReceiptPreviewWrap');
+    var receiptLink        = document.getElementById('modalReceiptLink');
+    var receiptImg         = document.getElementById('modalReceiptImg');
+    var receiptEmpty       = document.getElementById('modalReceiptEmpty');
+    var openBtns           = document.querySelectorAll('.js-show-details[data-id]');
 
     var USER_ICON = '../assets/images/user.svg';
     var lastFocus = null;
@@ -85,10 +93,50 @@
 
     initCountdowns();
 
+    if (receiptLink) {
+        receiptLink.addEventListener('click', function (e) {
+            var src = receiptLink.getAttribute('data-receipt-src') || '';
+            if (!src) {
+                e.preventDefault();
+                return;
+            }
+            if (src.indexOf('data:') === 0) {
+                e.preventDefault();
+                fetch(src)
+                    .then(function (res) { return res.blob(); })
+                    .then(function (blob) {
+                        var blobUrl = URL.createObjectURL(blob);
+                        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+                    })
+                    .catch(function () {
+                        var w = window.open('', '_blank', 'noopener,noreferrer');
+                        if (w) {
+                            w.document.write('<img src="' + src + '" style="max-width:100%;height:auto;" alt="Payment Receipt">');
+                        }
+                    });
+            }
+        });
+    }
+
+    if (receiptImg) {
+        receiptImg.addEventListener('error', function () {
+            if (receiptPreviewWrap) receiptPreviewWrap.hidden = true;
+            if (receiptEmpty) {
+                receiptEmpty.textContent = 'Receipt image could not be loaded.';
+                receiptEmpty.hidden = false;
+            }
+        });
+    }
+
     function fill(item) {
         overlay.querySelectorAll('[data-field]').forEach(function (el) {
-            var value = item[el.getAttribute('data-field')];
+            var fieldName = el.getAttribute('data-field');
+            var value = item[fieldName];
             if (value === undefined || value === null) value = '';
+
+            if (fieldName === 'medicinal_note' && String(value).trim() === '') {
+                value = '-';
+            }
 
             if (el.tagName === 'IMG') {
                 el.src = value;
@@ -98,9 +146,60 @@
             }
         });
 
+        if (reschedRow) {
+            if (item.is_rescheduled && item.original_date_long) {
+                if (reschedInitial) {
+                    reschedInitial.textContent = item.original_date_long +
+                        (item.original_time_range ? ' \u2022 ' + item.original_time_range : '');
+                }
+                reschedRow.hidden = false;
+            } else {
+                if (reschedInitial) reschedInitial.textContent = '-';
+                reschedRow.hidden = true;
+            }
+        }
+
+        // Payment Receipt preview
+        var receiptSrc = String(item.payment_receipt || '').trim();
+        if (receiptSrc !== '') {
+            if (receiptImg) {
+                receiptImg.src = receiptSrc;
+                receiptImg.alt = 'Payment receipt for ' + (item.code || 'transaction');
+            }
+            if (receiptLink) {
+                receiptLink.setAttribute('href', receiptSrc);
+                receiptLink.setAttribute('data-receipt-src', receiptSrc);
+            }
+            if (receiptPreviewWrap) receiptPreviewWrap.hidden = false;
+            if (receiptEmpty) receiptEmpty.hidden = true;
+        } else {
+            if (receiptImg) receiptImg.removeAttribute('src');
+            if (receiptLink) {
+                receiptLink.setAttribute('href', '#');
+                receiptLink.removeAttribute('data-receipt-src');
+            }
+            if (receiptPreviewWrap) receiptPreviewWrap.hidden = true;
+            if (receiptEmpty) {
+                receiptEmpty.textContent = 'No payment receipt submitted yet.';
+                receiptEmpty.hidden = false;
+            }
+        }
+
+        var isRejected = Boolean(item.is_rejected) || String(item.status_label || '').toLowerCase() === 'rejected';
         if (adminNoteRow) {
-            var note = String(item.admin_note || '').trim();
-            adminNoteRow.hidden = (note === '' || note === '-');
+            adminNoteRow.hidden = !isRejected;
+        }
+
+        if (rejectActionWrap && rejectActionBtn) {
+            if (isRejected && item.retry_url && item.retry_label) {
+                rejectActionBtn.setAttribute('href', item.retry_url);
+                rejectActionBtn.textContent = item.retry_label;
+                rejectActionWrap.hidden = false;
+            } else {
+                rejectActionBtn.setAttribute('href', '');
+                rejectActionBtn.textContent = '';
+                rejectActionWrap.hidden = true;
+            }
         }
 
         if (attendees) {

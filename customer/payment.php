@@ -1016,7 +1016,7 @@ require __DIR__ . '/../includes/header.php';
                     <label for="pay-receipt" id="pay-upload-btn"
                         class="pay-upload-btn <?= $canUpload ? '' : 'is-disabled' ?>"
                         role="button" tabindex="<?= $canUpload ? '0' : '-1' ?>" aria-disabled="<?= $canUpload ? 'false' : 'true' ?>">
-                        <i class="ph ph-upload-simple"></i><span><?= $isInsufficientFundsRejected ? 'Upload Receipt Kekurangan' : 'Upload Payment Receipt' ?></span>
+                        <i class="ph ph-upload-simple"></i><span><?= $isInsufficientFundsRejected ? 'Upload New Receipt' : 'Upload Payment Receipt' ?></span>
                     </label>
 
                     <div class="pay-preview" id="pay-preview" <?= $receipt ? '' : 'hidden' ?>>

@@ -127,8 +127,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $gender  = trim((string) ($_POST['gender'] ?? ''));
         $address = trim((string) ($_POST['address'] ?? ''));
 
+        $validDob = true;
+        if ($dob !== '') {
+            $dt = DateTime::createFromFormat('Y-m-d', $dob);
+            $validDob = $dt && $dt->format('Y-m-d') === $dob && $dob <= date('Y-m-d');
+        }
+
         if ($name === '') {
             $_SESSION['profile_flash_error'] = 'Name cannot be empty.';
+        } elseif (!$validDob) {
+            $_SESSION['profile_flash_error'] = 'Please enter a valid date of birth.';
         } else {
             $stmt = $pdo->prepare("UPDATE sooma_wellness.users SET name = :name, dob = :dob, gender = :gender, address = :address WHERE user_id = :id");
             $stmt->execute([
@@ -307,8 +315,12 @@ $navbar_profile_href = 'profile.php';
             </div>
 
             <h1 class="profile-card__name" id="profile-name"><?= e($user['name'] ?? '') ?></h1>
+            <?php
+            $joinedRaw     = (string) ($user['joined_date'] ?? $user['created_at'] ?? '');
+            $joinedIsoDate = $joinedRaw !== '' && strtotime($joinedRaw) ? date('Y-m-d', strtotime($joinedRaw)) : '';
+            ?>
             <p class="profile-card__joined">
-                Joined since <time datetime="<?= e($user['joined_date'] ?? '') ?>"><?= e(format_date($user['joined_date'] ?? '')) ?></time>
+                Joined since <time datetime="<?= e($joinedIsoDate) ?>"><?= e(format_date($joinedRaw)) ?></time>
             </p>
 
             <hr class="profile-card__divider">
@@ -442,15 +454,16 @@ $navbar_profile_href = 'profile.php';
                         <div class="personal-form-group">
                             <label for="inputDob">Date of Birth</label>
                             <input type="date" id="inputDob" name="dob" class="inline-input"
-                                value="<?= e($user['dob'] ?? '') ?>">
+                                value="<?= e($user['dob'] ?? '') ?>" max="<?= e(date('Y-m-d')) ?>">
                         </div>
 
                         <div class="personal-form-group">
                             <label for="inputGender">Gender</label>
+                            <?php $currentGender = trim((string) ($user['gender'] ?? '')); ?>
                             <select id="inputGender" name="gender" class="inline-input">
-                                <option value="" <?= ($user['gender'] ?? '') === '' ? 'selected' : '' ?>>-- Select Gender --</option>
-                                <option value="Female" <?= ($user['gender'] ?? '') === 'Female' ? 'selected' : '' ?>>Female</option>
-                                <option value="Male" <?= ($user['gender'] ?? '') === 'Male' ? 'selected' : '' ?>>Male</option>
+                                <option value="" <?= $currentGender === '' ? 'selected' : '' ?>>-- Select Gender --</option>
+                                <option value="Female" <?= strcasecmp($currentGender, 'Female') === 0 ? 'selected' : '' ?>>Female</option>
+                                <option value="Male" <?= strcasecmp($currentGender, 'Male') === 0 ? 'selected' : '' ?>>Male</option>
                             </select>
                         </div>
 

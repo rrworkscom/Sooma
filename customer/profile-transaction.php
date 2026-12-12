@@ -52,6 +52,7 @@ if (isset($_GET['sync_expire']) && $_GET['sync_expire'] === '1') {
     exit;
 }
 
+$dbRows = [];
 $stmt = $pdo->prepare("
     select b.booking_id as id,
         b.booking_status,
@@ -82,21 +83,60 @@ $stmt = $pdo->prepare("
                     )
             )
         ) as is_private_req,
-        p.payment_proof,
-           p.verification_status,
-           coalesce(nullif(to_jsonb(p)->>'rejection_reason', ''), '') as rejection_reason,
-           coalesce(nullif(to_jsonb(p)->>'admin_note', ''), nullif(to_jsonb(p)->>'rejection_reason', ''), '') as admin_note,
-           cs.schedule_date as date,
-           to_char(cs.start_time, 'HH24.MI') as time_start,
-           to_char(cs.end_time, 'HH24.MI') as time_end,
-           mc.class_name,
-           coalesce(cs.class_type, 'Public') as type,
-           coalesce(cs.level, 'All Level') as level,
-           coalesce(u_inst.name, 'Instructor') as coach,
-           coalesce(b.is_rescheduled, false) as is_rescheduled,
-           cs_orig.schedule_date as orig_date,
-           to_char(cs_orig.start_time, 'HH24.MI') as orig_time_start,
-           to_char(cs_orig.end_time, 'HH24.MI') as orig_time_end
+        coalesce(
+            (
+                select string_agg(note_val, ', ')
+                  from (
+                      select distinct nullif(trim(ba.medical_notes), '') as note_val
+                        from sooma_wellness.booking_attendees ba
+                       where ba.booking_id = b.booking_id
+                         and nullif(trim(ba.medical_notes), '') is not null
+                  ) ba_notes
+            ),
+            (
+                select nullif(trim(rc.medical_notes), '')
+                  from sooma_wellness.request_classes rc
+                 where rc.customer_id = b.customer_id
+                   and nullif(trim(rc.medical_notes), '') is not null
+                   and (
+                       to_jsonb(rc)->>'booking_id' = b.booking_id::text
+                       or to_jsonb(rc)->>'schedule_id' = cs.schedule_id::text
+                       or (
+                           rc.class_id = cs.class_id
+                           and rc.preferred_date = cs.schedule_date
+                           and rc.preferred_time = cs.start_time
+                       )
+                   )
+                 order by rc.request_id desc
+                 limit 1
+            ),
+            nullif(trim(to_jsonb(b)->>'medical_notes'), ''),
+            nullif(trim(to_jsonb(b)->>'medicinal_note'), ''),
+            nullif(trim(to_jsonb(b)->>'medical_note'), ''),
+            ''
+        ) as medicinal_note,
+        coalesce(
+            nullif(trim(p.payment_proof), ''),
+            nullif(trim(to_jsonb(p)->>'receipt_url'), ''),
+            nullif(trim(to_jsonb(p)->>'proof_url'), ''),
+            nullif(trim(to_jsonb(p)->>'receipt_image'), ''),
+            nullif(trim(to_jsonb(b)->>'payment_proof'), ''),
+            ''
+        ) as payment_proof,
+        p.verification_status,
+        coalesce(nullif(to_jsonb(p)->>'rejection_reason', ''), '') as rejection_reason,
+        coalesce(nullif(to_jsonb(p)->>'admin_note', ''), nullif(to_jsonb(p)->>'rejection_reason', ''), '') as admin_note,
+        cs.schedule_date as date,
+        to_char(cs.start_time, 'HH24.MI') as time_start,
+        to_char(cs.end_time, 'HH24.MI') as time_end,
+        mc.class_name,
+        coalesce(cs.class_type, 'Public') as type,
+        coalesce(cs.level, 'All Level') as level,
+        coalesce(u_inst.name, 'Instructor') as coach,
+        coalesce(b.is_rescheduled, false) as is_rescheduled,
+        cs_orig.schedule_date as orig_date,
+        to_char(cs_orig.start_time, 'HH24.MI') as orig_time_start,
+        to_char(cs_orig.end_time, 'HH24.MI') as orig_time_end
       from sooma_wellness.bookings b
       join sooma_wellness.customers c on c.customer_id = b.customer_id
       join sooma_wellness.class_schedules cs on cs.schedule_id = coalesce(b.reschedule_schedule_id, b.schedule_id)
@@ -104,7 +144,14 @@ $stmt = $pdo->prepare("
       join sooma_wellness.master_classes mc on mc.class_id = cs.class_id
       left join sooma_wellness.instructors inst on inst.instructor_id = cs.instructor_id
       left join sooma_wellness.users u_inst on u_inst.user_id = inst.user_id
-      left join sooma_wellness.payments p on p.payment_id = b.payment_id
+      left join lateral (
+          select pay_inner.*
+            from sooma_wellness.payments pay_inner
+           where pay_inner.payment_id = b.payment_id
+              or (b.payment_id is null and to_jsonb(pay_inner)->>'booking_id' = b.booking_id::text)
+           order by pay_inner.payment_id desc
+           limit 1
+      ) p on true
      where c.user_id = :user_id
      order by b.booked_at desc, b.booking_id desc
 ");
@@ -130,25 +177,88 @@ function txn_detect_reject_key(string $reasonRaw, string $noteRaw): string
 {
     $haystack = strtolower(trim($reasonRaw . ' ' . $noteRaw));
     if ($haystack === '') {
-        return '';
-    }
-    if (str_contains($haystack, 'wrong_receipt') || str_contains($haystack, 'nota salah') || str_contains($haystack, 'receipt')) {
         return 'wrong_receipt';
     }
-    if (str_contains($haystack, 'insufficient_funds') || str_contains($haystack, 'dana kurang') || str_contains($haystack, 'kurang')) {
+    if (
+        str_contains($haystack, 'insufficient_funds')
+        || str_contains($haystack, 'insufficient')
+        || str_contains($haystack, 'dana kurang')
+        || str_contains($haystack, 'kurang')
+    ) {
         return 'insufficient_funds';
     }
-    if (str_contains($haystack, 'schedule_conflict') || str_contains($haystack, 'jadwal bentrok') || str_contains($haystack, 'bentrok')) {
+    if (
+        str_contains($haystack, 'schedule_conflict')
+        || str_contains($haystack, 'jadwal bentrok')
+        || str_contains($haystack, 'bentrok')
+        || str_contains($haystack, 'conflict')
+    ) {
         return 'schedule_conflict';
     }
-    return '';
+    if (
+        str_contains($haystack, 'wrong_receipt')
+        || str_contains($haystack, 'nota salah')
+        || str_contains($haystack, 'receipt')
+    ) {
+        return 'wrong_receipt';
+    }
+    return 'wrong_receipt';
 }
+
+function txn_resolve_receipt_src(?string $raw): string
+{
+    $val = trim((string) $raw);
+    if ($val === '') {
+        return '';
+    }
+
+    if (
+        str_starts_with($val, 'data:image/')
+        || str_starts_with($val, 'data:application/pdf')
+        || str_starts_with($val, 'http://')
+        || str_starts_with($val, 'https://')
+        || str_starts_with($val, '/')
+    ) {
+        return $val;
+    }
+
+    if (strlen($val) > 64 && !preg_match('/\s/', $val) && preg_match('/^[A-Za-z0-9+\/=]+$/', $val)) {
+        if (str_starts_with($val, '/9j/')) {
+            return 'data:image/jpeg;base64,' . $val;
+        }
+        if (str_starts_with($val, 'iVBOR')) {
+            return 'data:image/png;base64,' . $val;
+        }
+        if (str_starts_with($val, 'UklGR')) {
+            return 'data:image/webp;base64,' . $val;
+        }
+        if (str_starts_with($val, 'R0lGOD')) {
+            return 'data:image/gif;base64,' . $val;
+        }
+        return 'data:image/jpeg;base64,' . $val;
+    }
+
+    if (!str_starts_with($val, '../') && !str_starts_with($val, './')) {
+        return '../' . ltrim($val, '/');
+    }
+
+    return $val;
+}
+
+$paymentBasePath = file_exists(__DIR__ . '/payment.php')
+    ? './payment.php'
+    : (file_exists(__DIR__ . '/../booking/payment.php') ? '../booking/payment.php' : '../payment.php');
+
+$classesBasePath = file_exists(__DIR__ . '/../classes.php')
+    ? '../classes.php'
+    : (file_exists(__DIR__ . '/../booking/classes.php') ? '../booking/classes.php' : 'profile-schedule.php');
 
 $transactions = [];
 foreach ($dbRows as $r) {
     $bStatus      = strtolower(trim((string) ($r['booking_status'] ?? '')));
     $vStatus      = strtolower(trim((string) ($r['verification_status'] ?? '')));
-    $hasProof     = !empty($r['payment_proof']);
+    $receiptSrc   = txn_resolve_receipt_src((string) ($r['payment_proof'] ?? ''));
+    $hasProof     = ($receiptSrc !== '');
     $remainingSec = (int) ($r['remaining_seconds'] ?? 0);
 
     if ($vStatus === 'rejected' || $bStatus === 'rejected' || $bStatus === 'payment_rejected') {
@@ -171,17 +281,33 @@ foreach ($dbRows as $r) {
         $label  = 'Waiting Payment';
     }
 
-    $rejectKey = ($label === 'Rejected')
-        ? txn_detect_reject_key((string) ($r['rejection_reason'] ?? ''), (string) ($r['admin_note'] ?? ''))
-        : '';
+    $isPrivate  = filter_var($r['is_private_req'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    $isRejected = ($label === 'Rejected');
 
+    $payUrl = $paymentBasePath . '?id=' . (int) $r['id'];
+    if ($isPrivate) {
+        $payUrl .= '&type=private';
+    }
+
+    $rejectKey  = '';
     $retryUrl   = '';
     $retryLabel = '';
-    if (in_array($rejectKey, ['wrong_receipt', 'insufficient_funds'], true)) {
-        $retryUrl   = './payment.php?id=' . (int) $r['id'];
-        $retryLabel = ($rejectKey === 'wrong_receipt')
-            ? 'Upload New Receipt'
-            : 'Transfer the Remaining & Upload the Receipt';
+    if ($isRejected) {
+        $rejectKey = txn_detect_reject_key(
+            (string) ($r['rejection_reason'] ?? ''),
+            (string) ($r['admin_note'] ?? '')
+        );
+
+        if ($rejectKey === 'insufficient_funds') {
+            $retryUrl   = $payUrl;
+            $retryLabel = 'Transfer Remaining Fee';
+        } elseif ($rejectKey === 'schedule_conflict') {
+            $retryUrl   = $isPrivate ? 'profile-private-request.php' : $classesBasePath;
+            $retryLabel = $isPrivate ? 'Request New Schedule' : 'Choose Another Schedule';
+        } else {
+            $retryUrl   = $payUrl;
+            $retryLabel = 'Upload New Receipt';
+        }
     }
 
     $attStmt->execute([':bid' => $r['id']]);
@@ -197,18 +323,21 @@ foreach ($dbRows as $r) {
         $attendees[] = ['name' => $user_name, 'is_you' => true];
     }
 
-    $isPrivate = filter_var($r['is_private_req'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    $medicinalNote = trim((string) ($r['medicinal_note'] ?? ''));
 
     $transactions[] = [
         'id'                => (int) $r['id'],
         'code'              => '#' . ltrim((string) ($r['code'] ?? ''), '#'),
         'status'            => $tabKey,
         'status_label'      => $label,
+        'is_rejected'       => $isRejected,
         'remaining_seconds' => ($tabKey === 'unpaid') ? $remainingSec : null,
         'reject_key'        => $rejectKey,
         'retry_url'         => $retryUrl,
         'retry_label'       => $retryLabel,
-        'admin_note'        => (string) ($r['admin_note'] ?? ''),
+        'admin_note'        => $isRejected ? trim((string) ($r['admin_note'] ?? '')) : '',
+        'medicinal_note'    => $medicinalNote !== '' ? $medicinalNote : '-',
+        'payment_receipt'   => $receiptSrc,
         'date'              => $r['date'],
         'time_start'        => $r['time_start'],
         'time_end'          => $r['time_end'],
@@ -244,9 +373,22 @@ $pkgStmt = $pdo->prepare("
            coalesce(pk.active_days, 30) as active_days,
            coalesce(mc.class_name, 'Package') as class_name,
            coalesce(pay.gross_amount, pk.package_price, 0)::bigint as amount,
-           pay.payment_proof,
+           coalesce(
+               nullif(trim(pay.payment_proof), ''),
+               nullif(trim(to_jsonb(pay)->>'receipt_url'), ''),
+               nullif(trim(to_jsonb(pay)->>'proof_url'), ''),
+               nullif(trim(to_jsonb(pay)->>'receipt_image'), ''),
+               ''
+           ) as payment_proof,
            lower(coalesce(pay.verification_status, 'pending')) as verif_status,
-           coalesce(nullif(to_jsonb(pay)->>'rejection_reason', ''), nullif(to_jsonb(pay)->>'admin_note', ''), '') as admin_note
+           coalesce(nullif(to_jsonb(pay)->>'rejection_reason', ''), '') as rejection_reason,
+           coalesce(nullif(to_jsonb(pay)->>'admin_note', ''), nullif(to_jsonb(pay)->>'rejection_reason', ''), '') as admin_note,
+           coalesce(
+               nullif(trim(to_jsonb(up)->>'medical_notes'), ''),
+               nullif(trim(to_jsonb(up)->>'medicinal_note'), ''),
+               nullif(trim(to_jsonb(up)->>'medical_note'), ''),
+               ''
+           ) as medicinal_note
       from sooma_wellness.user_packages up
       join sooma_wellness.customers c on c.customer_id = up.customer_id
       left join sooma_wellness.packages pk on pk.package_id = up.package_id
@@ -257,9 +399,10 @@ $pkgStmt = $pdo->prepare("
 ");
 $pkgStmt->execute([':user_id' => $userId]);
 foreach ($pkgStmt->fetchAll(PDO::FETCH_ASSOC) as $pr) {
-    $pkgStatus = strtolower((string) ($pr['pkg_status'] ?? 'pending'));
-    $vStatus   = strtolower((string) ($pr['verif_status'] ?? 'pending'));
-    $hasProof  = !empty($pr['payment_proof']);
+    $pkgStatus  = strtolower((string) ($pr['pkg_status'] ?? 'pending'));
+    $vStatus    = strtolower((string) ($pr['verif_status'] ?? 'pending'));
+    $receiptSrc = txn_resolve_receipt_src((string) ($pr['payment_proof'] ?? ''));
+    $hasProof   = ($receiptSrc !== '');
 
     if ($pkgStatus === 'rejected' || in_array($vStatus, ['rejected', 'declined', 'failed'], true)) {
         $tabKey = 'history';
@@ -275,21 +418,46 @@ foreach ($pkgStmt->fetchAll(PDO::FETCH_ASSOC) as $pr) {
         $label  = 'Pending';
     }
 
+    $isRejected = ($label === 'Rejected');
+    $rejectKey  = '';
+    $retryUrl   = '';
+    $retryLabel = '';
+
+    if ($isRejected) {
+        $rejectKey = txn_detect_reject_key(
+            (string) ($pr['rejection_reason'] ?? ''),
+            (string) ($pr['admin_note'] ?? '')
+        );
+        $pkgPayUrl = $paymentBasePath . '?package_id=' . (int) $pr['user_package_id'];
+        if ($rejectKey === 'insufficient_funds') {
+            $retryUrl   = $pkgPayUrl;
+            $retryLabel = 'Transfer Remaining Fee';
+        } else {
+            $retryUrl   = $pkgPayUrl;
+            $retryLabel = 'Upload New Receipt';
+        }
+    }
+
     $rawDate = (string) ($pr['txn_date'] ?? '');
     $isoDate = substr($rawDate, 0, 10) ?: date('Y-m-d');
     $timeStr = strlen($rawDate) >= 16 ? substr($rawDate, 11, 5) : '00.00';
     $timeStr = str_replace(':', '.', $timeStr);
+
+    $medicinalNote = trim((string) ($pr['medicinal_note'] ?? ''));
 
     $transactions[] = [
         'id'                => 900000 + (int) $pr['user_package_id'],
         'code'              => '#' . ltrim((string) $pr['code'], '#'),
         'status'            => $tabKey,
         'status_label'      => $label,
+        'is_rejected'       => $isRejected,
         'remaining_seconds' => null,
-        'reject_key'        => '',
-        'retry_url'         => '',
-        'retry_label'       => '',
-        'admin_note'        => (string) ($pr['admin_note'] ?? ''),
+        'reject_key'        => $rejectKey,
+        'retry_url'         => $retryUrl,
+        'retry_label'       => $retryLabel,
+        'admin_note'        => $isRejected ? trim((string) ($pr['admin_note'] ?? '')) : '',
+        'medicinal_note'    => $medicinalNote !== '' ? $medicinalNote : '-',
+        'payment_receipt'   => $receiptSrc,
         'date'              => $isoDate,
         'time_start'        => $timeStr,
         'time_end'          => 'WIB',
@@ -384,11 +552,6 @@ $empty_messages = [
     'history' => 'No transaction history yet.',
 ];
 
-// Sesuaikan path payment.php jika berbeda folder (misalnya '../booking/payment.php')
-$paymentBasePath = file_exists(__DIR__ . '/payment.php')
-    ? './payment.php'
-    : (file_exists(__DIR__ . '/../booking/payment.php') ? '../booking/payment.php' : '../payment.php');
-
 $modal_payload = [];
 foreach ($transactions as $t) {
     $payUrl = $paymentBasePath . '?id=' . urlencode((string) $t['id']);
@@ -406,25 +569,28 @@ foreach ($transactions as $t) {
     }
 
     $modal_payload[(string) $t['id']] = [
-        'image'            => $t['image'],
-        'class_name'       => $t['class_name'],
-        'category'         => $t['is_package'] ? $t['category'] : ($t['category'] . ' Class'),
-        'code'             => $t['code'],
-        'date_long'        => format_long_date($t['date']),
-        'time_range'       => format_time_range($t['time_start'], $t['time_end'], (bool) $t['is_package']),
-        'type'             => $t['type'],
-        'level'            => $t['level'],
-        'coach'            => $t['coach'],
-        'location_name'    => $t['location']['name'],
-        'location_address' => $t['location']['address'],
-        'attendees'        => $t['attendees'],
-        'admin_note'       => $t['admin_note'] !== '' ? $t['admin_note'] : '-',
-        'status_label'     => $t['status_label'],
-        'reject_key'       => $t['reject_key'],
-        'retry_url'        => $t['retry_url'],
-        'retry_label'      => $t['retry_label'],
-        'is_private'       => !empty($t['is_private']),
-        'pay_url'          => $payUrl,
+        'image'               => $t['image'],
+        'class_name'          => $t['class_name'],
+        'category'            => $t['is_package'] ? $t['category'] : ($t['category'] . ' Class'),
+        'code'                => $t['code'],
+        'date_long'           => format_long_date($t['date']),
+        'time_range'          => format_time_range($t['time_start'], $t['time_end'], (bool) $t['is_package']),
+        'type'                => $t['type'],
+        'level'               => $t['level'],
+        'coach'               => $t['coach'],
+        'location_name'       => $t['location']['name'],
+        'location_address'    => $t['location']['address'],
+        'attendees'           => $t['attendees'],
+        'medicinal_note'      => $t['medicinal_note'],
+        'payment_receipt'     => $t['payment_receipt'],
+        'is_rejected'         => !empty($t['is_rejected']),
+        'admin_note'          => !empty($t['is_rejected']) ? ($t['admin_note'] !== '' ? $t['admin_note'] : '-') : '',
+        'status_label'        => $t['status_label'],
+        'reject_key'          => $t['reject_key'],
+        'retry_url'           => $t['retry_url'],
+        'retry_label'         => $t['retry_label'],
+        'is_private'          => !empty($t['is_private']),
+        'pay_url'             => $payUrl,
         'is_rescheduled'      => !empty($t['is_rescheduled']) && $origDateLong !== '',
         'original_date_long'  => $origDateLong,
         'original_time_range' => $origTimeRange,
@@ -528,8 +694,10 @@ $navbar_profile_href = 'profile.php';
                                             </small>
                                         <?php endif; ?>
 
-                                        <?php if ($t['status_label'] === 'Rejected' && $t['admin_note'] !== ''): ?>
-                                            <small class="txn-note">Note: <?= e($t['admin_note']) ?></small>
+                                        <?php if (!empty($t['is_rejected'])): ?>
+                                            <small class="txn-note">
+                                                Admin Rejection Note: <?= e($t['admin_note'] !== '' ? $t['admin_note'] : '-') ?>
+                                            </small>
                                         <?php endif; ?>
                                     </div>
                                 </div>
@@ -560,6 +728,13 @@ $navbar_profile_href = 'profile.php';
                                             data-booking-id="<?= (int) $t['id'] ?>">
                                             Show Details
                                         </button>
+
+                                        <?php if (!empty($t['is_rejected']) && !empty($t['retry_url']) && !empty($t['retry_label'])): ?>
+                                            <a href="<?= e($t['retry_url']) ?>"
+                                                class="btn-show-details btn-action-retry">
+                                                <?= e($t['retry_label']) ?>
+                                            </a>
+                                        <?php endif; ?>
                                     </div>
                                 </div>
                             </li>
@@ -666,12 +841,44 @@ $navbar_profile_href = 'profile.php';
                             </div>
                         </li>
 
-                        <li class="info-row" id="modalAdminNoteRow">
+                        <li class="info-row info-row--medicinal">
                             <div class="info-row__header">
-                                <i class="ph-fill ph-note-pencil info-row__icon"></i>
+                                <i class="ph-fill ph-first-aid-kit info-row__icon"></i>
                                 <div class="info-row__text">
-                                    <strong>Admin Note</strong>
-                                    <span data-field="admin_note">-</span>
+                                    <span>Medicinal <strong>Note</strong></span>
+                                </div>
+                            </div>
+
+                            <div class="medicinal-box">
+                                <p class="medicinal-box__text" data-field="medicinal_note">-</p>
+                            </div>
+                        </li>
+
+                        <li class="info-row info-row--receipt" id="modalReceiptRow">
+                            <div class="info-row__header">
+                                <i class="ph-fill ph-receipt info-row__icon"></i>
+                                <div class="info-row__text">
+                                    <span>Payment <strong>Receipt</strong></span>
+                                </div>
+                            </div>
+
+                            <div class="receipt-box">
+                                <div class="receipt-box__preview" id="modalReceiptPreviewWrap" hidden>
+                                    <a href="#" target="_blank" rel="noopener noreferrer" id="modalReceiptLink" class="receipt-box__link" title="Click to view full receipt">
+                                        <img class="receipt-box__img" id="modalReceiptImg" src="" alt="Submitted payment receipt">
+                                    </a>
+                                    <span class="receipt-box__hint">Click image to view full size</span>
+                                </div>
+                                <p class="receipt-box__empty" id="modalReceiptEmpty">No payment receipt submitted yet.</p>
+                            </div>
+                        </li>
+
+                        <li class="info-row" id="modalAdminNoteRow" hidden>
+                            <div class="info-row__header">
+                                <i class="ph-fill ph-warning-circle info-row__icon info-row__icon--danger"></i>
+                                <div class="info-row__text">
+                                    <strong>Admin Rejection Note</strong>
+                                    <span class="admin-rejection-text" data-field="admin_note">-</span>
                                     <div id="modalRejectActionWrap" style="margin-top: 10px;" hidden>
                                         <a href="" id="modalRejectActionBtn" class="btn-show-details"></a>
                                     </div>
@@ -689,59 +896,6 @@ $navbar_profile_href = 'profile.php';
         <?=
         json_encode($modal_payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)
         ?>
-    </script>
-    <script>
-        (function () {
-            var dataEl = document.getElementById('transactions-data');
-            var modalEl = document.getElementById('bookingModal');
-            if (!dataEl || !modalEl) return;
-
-            var payload = {};
-            try {
-                payload = JSON.parse(dataEl.textContent || '{}');
-            } catch (e) {
-                return;
-            }
-
-            document.addEventListener('click', function (ev) {
-                var btn = ev.target.closest('.js-show-details');
-                if (!btn) return;
-
-                var id = String(btn.getAttribute('data-id') || '');
-                var item = payload[id];
-
-                var reschedRow = document.getElementById('modalRescheduleRow');
-                var reschedInitial = document.getElementById('modalRescheduleInitial');
-                if (reschedRow) {
-                    if (item && item.is_rescheduled && item.original_date_long) {
-                        if (reschedInitial) {
-                            reschedInitial.textContent = item.original_date_long +
-                                (item.original_time_range ? ' \u2022 ' + item.original_time_range : '');
-                        }
-                        reschedRow.hidden = false;
-                    } else {
-                        if (reschedInitial) {
-                            reschedInitial.textContent = '-';
-                        }
-                        reschedRow.hidden = true;
-                    }
-                }
-
-                var wrap = document.getElementById('modalRejectActionWrap');
-                var link = document.getElementById('modalRejectActionBtn');
-                if (!wrap || !link) return;
-
-                if (item && item.retry_url && item.retry_label) {
-                    link.setAttribute('href', item.retry_url);
-                    link.textContent = item.retry_label;
-                    wrap.hidden = false;
-                } else {
-                    link.setAttribute('href', '');
-                    link.textContent = '';
-                    wrap.hidden = true;
-                }
-            });
-        })();
     </script>
     <script src="../assets/js/transaction.js" defer></script>
 
