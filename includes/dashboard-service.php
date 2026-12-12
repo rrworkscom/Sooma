@@ -10,6 +10,10 @@ if (!function_exists('getDashboardPayload')) {
         }
         $pdo->exec('set search_path to sooma_wellness, public');
 
+        $tzWib    = new DateTimeZone('Asia/Jakarta');
+        $nowWib   = new DateTimeImmutable('now', $tzWib);
+        $todayIso = $nowWib->format('Y-m-d');
+
         $pdo->exec("
             update sooma_wellness.bookings
                set booking_status = 'expired',
@@ -55,7 +59,7 @@ if (!function_exists('getDashboardPayload')) {
              where verification_status = 'verified'
         ")->fetchColumn();
 
-        $year = (int) date('Y');
+        $year = (int) $nowWib->format('Y');
         $monthNames = [
             1 => 'January',
             2 => 'February',
@@ -104,7 +108,7 @@ if (!function_exists('getDashboardPayload')) {
             }
         }
 
-        $defaultMonth = $monthNames[(int) date('n')] ?? 'January';
+        $defaultMonth = $monthNames[(int) $nowWib->format('n')] ?? 'January';
 
         $stmt = $pdo->query("
             select b.booking_id,
@@ -114,6 +118,8 @@ if (!function_exists('getDashboardPayload')) {
                    b.user_package_id,
                    b.is_rescheduled,
                    b.reschedule_schedule_id,
+                   b.is_attended,
+                   b.checked_in_at,
                    coalesce(
                        nullif(trim(cs_resched.class_type), ''),
                        nullif(trim(b.class_type), ''),
@@ -145,6 +151,8 @@ if (!function_exists('getDashboardPayload')) {
                    ) as level,
                    coalesce(cs_resched.schedule_date, cs.schedule_date) as schedule_date,
                    to_char(coalesce(cs_resched.schedule_date, cs.schedule_date), 'YYYY-MM-DD') as date_iso,
+                   to_char(coalesce(cs_resched.start_time, cs.start_time), 'HH24:MI') as start_time,
+                   to_char(coalesce(cs_resched.end_time, cs.end_time), 'HH24:MI') as end_time,
                    to_char(coalesce(cs_resched.schedule_date, cs.schedule_date), 'DD Mon YYYY') || '<br>' ||
                    to_char(coalesce(cs_resched.start_time, cs.start_time), 'HH24:MI') || ' - ' ||
                    to_char(coalesce(cs_resched.end_time, cs.end_time), 'HH24:MI') as date_table,
@@ -225,6 +233,13 @@ if (!function_exists('getDashboardPayload')) {
             $hasProof      = $rawProof !== '';
             $classType     = ucfirst(strtolower(trim((string) ($r['class_type'] ?? 'Regular'))));
             $isRescheduled = !empty($r['is_rescheduled']) && $r['is_rescheduled'] !== 'f';
+            $isAttended    = in_array($r['is_attended'], [true, 't', 'true', 1, '1'], true);
+
+            $dateIso   = (string) ($r['date_iso'] ?? '');
+            $startTime = (string) ($r['start_time'] ?? '00:00');
+            $endTime   = (string) ($r['end_time'] ?? '00:00');
+            $startDt   = DateTimeImmutable::createFromFormat('Y-m-d H:i', $dateIso . ' ' . $startTime, $tzWib);
+            $startTs   = $startDt ? $startDt->getTimestamp() : 0;
 
             $isPackage = $hasUserPkg
                       || in_array($payChoice, ['package', 'packages', 'package_plan'], true)
@@ -291,10 +306,15 @@ if (!function_exists('getDashboardPayload')) {
                     'private_status'      => $bStatus,
                     'is_accepted'         => $isAccepted,
                     'is_private_request'  => false,
+                    'is_attended'         => $isAttended,
+                    'checked_in_at'       => $r['checked_in_at'],
                     'payment_type'        => $isPackage ? 'package' : ($payMethod !== '' ? $payMethod : $payChoice),
                     'is_package'          => $isPackage,
                     'package_name'        => $packageName,
-                    'date_iso'            => (string) $r['date_iso'],
+                    'date_iso'            => $dateIso,
+                    'start_time'          => $startTime,
+                    'end_time'            => $endTime,
+                    'start_ts'            => $startTs,
                     'date_table'          => (string) $r['date_table'],
                     'schedule'            => (string) $r['schedule_full'],
                     'is_rescheduled'      => $isRescheduled,
@@ -326,6 +346,8 @@ if (!function_exists('getDashboardPayload')) {
                    coalesce(nullif(trim(pkg.package_name), ''), '') as package_name,
                    greatest(1, coalesce(rc.attendee_count, 1)) as attendee_count,
                    to_char(rc.preferred_date, 'YYYY-MM-DD') as date_iso,
+                   to_char(rc.preferred_time, 'HH24:MI') as start_time,
+                   to_char((rc.preferred_time + interval '1 hour'), 'HH24:MI') as end_time,
                    to_char(rc.preferred_date, 'DD Mon YYYY') || '<br>' ||
                    to_char(rc.preferred_time, 'HH24:MI') || ' - ' ||
                    to_char((rc.preferred_time + interval '1 hour'), 'HH24:MI') as date_table,
@@ -359,6 +381,12 @@ if (!function_exists('getDashboardPayload')) {
             $isReqPkg  = !empty($rc['user_package_id']) || in_array($payMethod, ['package', 'packages', 'package_plan'], true);
             $amount    = $isReqPkg ? 0 : ($attCount * (int) $rc['price']);
 
+            $dateIso   = (string) ($rc['date_iso'] ?? '');
+            $startTime = (string) ($rc['start_time'] ?? '00:00');
+            $endTime   = (string) ($rc['end_time'] ?? '00:00');
+            $startDt   = DateTimeImmutable::createFromFormat('Y-m-d H:i', $dateIso . ' ' . $startTime, $tzWib);
+            $startTs   = $startDt ? $startDt->getTimestamp() : 0;
+
             if ($uiStatus === 'rejected') {
                 $rejectedReqCount++;
             } else {
@@ -383,10 +411,14 @@ if (!function_exists('getDashboardPayload')) {
                     'private_status'      => $rcStatus,
                     'is_accepted'         => false,
                     'is_private_request'  => true,
+                    'is_attended'         => false,
                     'payment_type'        => $isReqPkg ? 'package' : $payMethod,
                     'is_package'          => $isReqPkg,
                     'package_name'        => trim((string) ($rc['package_name'] ?? '')),
-                    'date_iso'            => (string) $rc['date_iso'],
+                    'date_iso'            => $dateIso,
+                    'start_time'          => $startTime,
+                    'end_time'            => $endTime,
+                    'start_ts'            => $startTs,
                     'date_table'          => (string) $rc['date_table'],
                     'schedule'            => (string) $rc['schedule_full'],
                     'is_rescheduled'      => false,
@@ -426,6 +458,49 @@ if (!function_exists('getDashboardPayload')) {
             $bookings[$item['id']] = $item;
         }
 
+        // Daftar jadwal kelas pada hari ini untuk tabel Upcoming Classes
+        $todayClassesStmt = $pdo->prepare("
+            select cs.schedule_id,
+                   mc.class_name,
+                   coalesce(nullif(trim(cs.level), ''), 'All Level') as level,
+                   coalesce(nullif(trim(cs.class_type), ''), 'Regular') as class_type,
+                   to_char(cs.schedule_date, 'YYYY-MM-DD') as date_iso,
+                   to_char(cs.start_time, 'HH24:MI') as start_time,
+                   to_char(cs.end_time, 'HH24:MI') as end_time,
+                   to_char(cs.schedule_date, 'DD Mon YYYY') || '<br>' ||
+                   to_char(cs.start_time, 'HH24:MI') || ' - ' ||
+                   to_char(cs.end_time, 'HH24:MI') as date_table,
+                   coalesce(u_inst.name, '-') as coach
+              from sooma_wellness.class_schedules cs
+              join sooma_wellness.master_classes mc on mc.class_id = cs.class_id
+              left join sooma_wellness.instructors inst on inst.instructor_id = cs.instructor_id
+              left join sooma_wellness.users u_inst on u_inst.user_id = inst.user_id
+             where cs.schedule_date = :today_date
+             order by cs.start_time asc, cs.schedule_id asc
+        ");
+        $todayClassesStmt->execute([':today_date' => $todayIso]);
+
+        $todayClasses = [];
+        foreach ($todayClassesStmt->fetchAll(PDO::FETCH_ASSOC) as $tc) {
+            $tcDate  = (string) ($tc['date_iso'] ?? $todayIso);
+            $tcStart = (string) ($tc['start_time'] ?? '00:00');
+            $tcEnd   = (string) ($tc['end_time'] ?? '00:00');
+            $tcDt    = DateTimeImmutable::createFromFormat('Y-m-d H:i', $tcDate . ' ' . $tcStart, $tzWib);
+
+            $todayClasses[] = [
+                'schedule_id' => (int) $tc['schedule_id'],
+                'class_name'  => (string) $tc['class_name'],
+                'level'       => (string) $tc['level'],
+                'class_type'  => ucfirst(strtolower(trim((string) ($tc['class_type'] ?? 'Regular')))),
+                'date_iso'    => $tcDate,
+                'start_time'  => $tcStart,
+                'end_time'    => $tcEnd,
+                'start_ts'    => $tcDt ? $tcDt->getTimestamp() : 0,
+                'date_table'  => (string) $tc['date_table'],
+                'coach'       => (string) $tc['coach'],
+            ];
+        }
+
         $totalBookingsCount  = (int) ($kpiRow['total_bookings'] ?? 0) + $pendingReqCount + $rejectedReqCount;
         $activeBookingsCount = (int) ($kpiRow['active_bookings'] ?? 0) + $pendingReqCount;
         $pendingTotalCount   = (int) ($kpiRow['pending'] ?? 0) + $pendingReqCount;
@@ -433,6 +508,7 @@ if (!function_exists('getDashboardPayload')) {
 
         return [
             'csrf'         => $csrfToken,
+            'serverNowTs'  => $nowWib->getTimestamp(),
             'perPage'      => 6,
             'statusLabels' => [
                 'check'     => 'Check',
@@ -458,6 +534,7 @@ if (!function_exists('getDashboardPayload')) {
             ],
             'booking_order' => $bookingOrder,
             'bookings'      => (object) $bookings,
+            'today_classes' => $todayClasses,
         ];
     }
 }

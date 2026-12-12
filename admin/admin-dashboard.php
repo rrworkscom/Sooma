@@ -23,47 +23,6 @@ require_once file_exists($serviceInIncludes) ? $serviceInIncludes : $serviceInAp
 
 $dashboardData = getDashboardPayload($pdo, $_SESSION['csrf_token']);
 
-if (isset($pdo) && $pdo instanceof PDO && !empty($dashboardData['bookings']) && is_array($dashboardData['bookings'])) {
-    try {
-        $pdo->exec('SET search_path TO sooma_wellness, public');
-        $bookingIds = [];
-        foreach ($dashboardData['bookings'] as $item) {
-            $numId = (int) preg_replace('/\D+/', '', (string) ($item['id'] ?? ''));
-            if ($numId > 0) {
-                $bookingIds[$numId] = $numId;
-            }
-        }
-
-        if (!empty($bookingIds)) {
-            $placeholders = implode(',', array_fill(0, count($bookingIds), '?'));
-            $attStmt = $pdo->prepare("
-                SELECT booking_id, is_attended, checked_in_at
-                  FROM bookings
-                 WHERE booking_id IN ($placeholders)
-            ");
-            $attStmt->execute(array_values($bookingIds));
-            $attMap = [];
-            while ($r = $attStmt->fetch(PDO::FETCH_ASSOC)) {
-                $attMap[(int) $r['booking_id']] = [
-                    'is_attended'   => in_array($r['is_attended'], [true, 't', 'true', 1, '1'], true),
-                    'checked_in_at' => $r['checked_in_at'],
-                ];
-            }
-
-            foreach ($dashboardData['bookings'] as &$bRow) {
-                $numId = (int) preg_replace('/\D+/', '', (string) ($bRow['id'] ?? ''));
-                if ($numId > 0 && isset($attMap[$numId])) {
-                    $bRow['is_attended']   = $attMap[$numId]['is_attended'];
-                    $bRow['checked_in_at'] = $attMap[$numId]['checked_in_at'];
-                }
-            }
-            unset($bRow);
-        }
-    } catch (Throwable $e) {
-        error_log('[admin-dashboard attendance sync] ' . $e->getMessage());
-    }
-}
-
 $pageTitle  = 'Admin Dashboard';
 $bodyClass  = 'admin-dashboard-page';
 $headerType = 'admin';
@@ -101,6 +60,31 @@ function dash_is_attended(array $b): bool
     return ($raw === true || $raw === 't' || $raw === 'true' || $raw === 1 || $raw === '1');
 }
 
+function dash_within_checkin_window(int $startTs, int $nowTs): bool
+{
+    if ($startTs <= 0) {
+        return false;
+    }
+    $diff = $startTs - $nowTs;
+    return ($diff <= 3600 && $diff >= -1800);
+}
+
+function dash_format_upcoming_hours(int $diffSeconds): string
+{
+    $totalMins = max(1, (int) ceil($diffSeconds / 60));
+    $hours     = intdiv($totalMins, 60);
+    $mins      = $totalMins % 60;
+
+    if ($hours >= 1 && $mins === 0) {
+        return $hours === 1 ? 'Upcoming in 1 hour' : 'Upcoming in ' . $hours . ' hours';
+    }
+    if ($hours >= 1) {
+        $hLabel = $hours === 1 ? '1 hr' : $hours . ' hrs';
+        return 'Upcoming in ' . $hLabel . ' ' . $mins . ' mins';
+    }
+    return 'Upcoming in ' . $mins . ' mins';
+}
+
 function dash_render_class_type(array $b): string
 {
     $rawType = trim((string) ($b['class_type'] ?? $b['type_class'] ?? $b['type'] ?? 'Regular'));
@@ -135,7 +119,16 @@ function dash_render_date_cell(array $b): string
     return $html;
 }
 
-$todayIso = (new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta')))->format('Y-m-d');
+$tzWib    = new DateTimeZone('Asia/Jakarta');
+$nowWib   = new DateTimeImmutable('now', $tzWib);
+$nowTs    = $nowWib->getTimestamp();
+$todayIso = $nowWib->format('Y-m-d');
+
+$todayClassesList = (array) ($dashboardData['today_classes'] ?? []);
+$upcomingItems = array_values(array_filter($todayClassesList, static function (array $cls) use ($nowTs): bool {
+    $clsStartTs = (int) ($cls['start_ts'] ?? 0);
+    return ($clsStartTs - $nowTs) > 3600;
+}));
 
 $kpi = $dashboardData['kpi'];
 $kpiCards = [
@@ -225,7 +218,7 @@ $kpiCards = [
     <div class="schedule-header" style="margin-top: 28px;">
         <div>
             <h2 class="section-title" style="margin-top: 0;">Daily Class Attendance</h2>
-            <p class="schedule-subtitle" id="scheduleDateLabel">Confirmed customers scheduled for today</p>
+            <p class="schedule-subtitle" id="scheduleDateLabel">Confirmed customers for classes starting within 1 hour or up to 30 mins after start</p>
         </div>
         <div class="attendance-counter" id="attendanceCounter" aria-live="polite">
             <i class="ph-fill ph-check-circle" aria-hidden="true"></i>
@@ -291,11 +284,14 @@ $kpiCards = [
                     foreach ($bookingsList as $b):
                         $isAttended = dash_is_attended($b);
                         $rowDate    = (string) ($b['date_iso'] ?? '');
-                        $isHidden   = ($rowDate !== $todayIso);
+                        $startTs    = (int) ($b['start_ts'] ?? 0);
+                        $inWindow   = ($rowDate === $todayIso) && dash_within_checkin_window($startTs, $nowTs);
+                        $isHidden   = !$inWindow;
                     ?>
                         <tr data-id="<?= dash_e((string) $b['id']) ?>"
                             data-name="<?= dash_e(strtolower((string) $b['name'])) ?>"
                             data-date="<?= dash_e($rowDate) ?>"
+                            data-start-ts="<?= dash_e((string) $startTs) ?>"
                             data-status="confirmed"
                             data-attended="<?= $isAttended ? '1' : '0' ?>"
                             <?= $isHidden ? 'hidden' : '' ?>>
@@ -306,11 +302,12 @@ $kpiCards = [
                             <td><?= dash_render_date_cell($b) ?></td>
                             <td><?= dash_e((string) $b['medical']) ?></td>
                             <td>
-                                <label class="attendance-check <?= $isAttended ? 'is-checked' : '' ?>">
+                                <label class="attendance-check <?= $isAttended ? 'is-checked' : '' ?> <?= !$inWindow ? 'is-disabled' : '' ?>">
                                     <input type="checkbox"
                                         class="attendance-check__input js-toggle-attendance"
                                         data-id="<?= dash_e((string) $b['id']) ?>"
-                                        <?= $isAttended ? 'checked' : '' ?>>
+                                        <?= $isAttended ? 'checked' : '' ?>
+                                        <?= !$inWindow ? 'disabled' : '' ?>>
                                     <span class="attendance-check__box" aria-hidden="true">
                                         <i class="ph-bold ph-check"></i>
                                     </span>
@@ -333,7 +330,7 @@ $kpiCards = [
                     <?php endforeach; ?>
 
                     <tr class="bookings-empty" id="bookingsEmpty" hidden>
-                        <td colspan="8">No confirmed classes scheduled for this date.</td>
+                        <td colspan="8">No active classes are available within the check-in window (1 hour before class starts).</td>
                     </tr>
                 </tbody>
             </table>
@@ -348,6 +345,64 @@ $kpiCards = [
                 <i class="ph-bold ph-caret-right" style="font-size: 20px;" aria-hidden="true"></i>
             </button>
         </nav>
+    </section>
+
+    <div class="schedule-header" style="margin-top: 44px;">
+        <div>
+            <h2 class="section-title" style="margin-top: 0;">Upcoming Classes</h2>
+            <p class="schedule-subtitle" id="upcomingSubtitle">Remaining classes scheduled for today</p>
+        </div>
+        <div class="attendance-counter upcoming-counter" aria-live="polite">
+            <i class="ph-fill ph-clock" aria-hidden="true"></i>
+            <span><strong id="upcomingTotalCount"><?= count($upcomingItems) ?></strong> Classes Later Today</span>
+        </div>
+    </div>
+
+    <section class="table-card" aria-label="Upcoming Classes Today">
+        <div class="table-card__scroll">
+            <table class="bookings-table upcoming-table">
+                <colgroup>
+                    <col style="width:24%">
+                    <col style="width:16%">
+                    <col style="width:20%">
+                    <col style="width:20%">
+                    <col style="width:20%">
+                </colgroup>
+                <thead>
+                    <tr>
+                        <th scope="col">Class &amp; Level</th>
+                        <th scope="col">Type Class</th>
+                        <th scope="col">Schedule</th>
+                        <th scope="col">Coach</th>
+                        <th scope="col">Starts In</th>
+                    </tr>
+                </thead>
+                <tbody id="upcomingClassesBody">
+                    <?php
+                    foreach ($upcomingItems as $idx => $cls):
+                        $diffSec = (int) $cls['start_ts'] - $nowTs;
+                        $isLast  = ($idx === count($upcomingItems) - 1);
+                    ?>
+                        <tr class="js-upcoming-row <?= $isLast ? 'is-last-visible' : '' ?>">
+                            <td><?= dash_e((string) $cls['class_name']) ?><br><?= dash_e((string) $cls['level']) ?></td>
+                            <td><?= dash_e((string) $cls['class_type']) ?></td>
+                            <td><?= (string) $cls['date_table'] ?></td>
+                            <td><?= dash_e((string) $cls['coach']) ?></td>
+                            <td>
+                                <span class="upcoming-badge">
+                                    <i class="ph-bold ph-clock" aria-hidden="true"></i>
+                                    <span><?= dash_e(dash_format_upcoming_hours($diffSec)) ?></span>
+                                </span>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+
+                    <tr class="bookings-empty" id="upcomingEmpty" <?= !empty($upcomingItems) ? 'hidden' : '' ?>>
+                        <td colspan="5">No more upcoming classes scheduled for today.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
     </section>
 </main>
 
@@ -412,126 +467,6 @@ $kpiCards = [
 
 <script type="application/json" id="dashboard-data">
     <?= json_encode($dashboardData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>
-</script>
-<script>
-(function () {
-    const mainEl = document.querySelector('main.dashboard-page');
-    if (!mainEl) return;
-
-    const endpoint = mainEl.dataset.attendanceEndpoint || './api/update-attendance.php';
-    const csrfToken = mainEl.dataset.csrf || '';
-    const dataEl = document.getElementById('dashboard-data');
-    let payload = null;
-
-    if (dataEl) {
-        try {
-            payload = JSON.parse(dataEl.textContent || '{}');
-        } catch (_) {
-            payload = null;
-        }
-    }
-
-    function updateCounter() {
-        const rows = Array.from(document.querySelectorAll('#bookingsBody tr[data-id]')).filter((tr) => !tr.hidden);
-        const total = rows.length;
-        const present = rows.filter((tr) => {
-            const cb = tr.querySelector('.js-toggle-attendance');
-            return cb && cb.checked;
-        }).length;
-
-        const attendedCountEl = document.getElementById('attendedCount');
-        const totalCountEl = document.getElementById('totalDailyCount');
-        if (attendedCountEl) attendedCountEl.textContent = String(present);
-        if (totalCountEl) totalCountEl.textContent = String(total);
-    }
-
-    function syncModalAttendance(id, isAttended) {
-        if (payload && Array.isArray(payload.bookings)) {
-            const item = payload.bookings.find((b) => String(b.id) === String(id));
-            if (item) {
-                item.is_attended = isAttended;
-            }
-        }
-        const detailAtt = document.getElementById('detailAttendance');
-        const detailTitle = document.getElementById('detailModalTitle');
-        if (detailAtt && detailTitle && detailTitle.dataset.activeId === String(id)) {
-            detailAtt.textContent = isAttended ? 'Present' : 'Not Arrived Yet';
-        }
-    }
-
-    document.addEventListener('click', (e) => {
-        const viewBtn = e.target.closest('.js-view-detail');
-        const detailTitle = document.getElementById('detailModalTitle');
-        if (viewBtn && detailTitle) {
-            detailTitle.dataset.activeId = String(viewBtn.dataset.id || '');
-            const row = document.querySelector(`#bookingsBody tr[data-id="${CSS.escape(String(viewBtn.dataset.id || ''))}"]`);
-            const cb = row ? row.querySelector('.js-toggle-attendance') : null;
-            const detailAtt = document.getElementById('detailAttendance');
-            if (cb && detailAtt) {
-                setTimeout(() => {
-                    detailAtt.textContent = cb.checked ? 'Present' : 'Not Arrived Yet';
-                }, 0);
-            }
-        }
-    });
-
-    document.addEventListener('change', async (e) => {
-        const cb = e.target.closest('.js-toggle-attendance');
-        if (!cb) return;
-
-        const id = String(cb.dataset.id || '');
-        const nextChecked = cb.checked;
-        const labelWrap = cb.closest('.attendance-check');
-        const labelText = labelWrap ? labelWrap.querySelector('.attendance-check__label') : null;
-        const rowEl = cb.closest('tr[data-id]');
-
-        cb.disabled = true;
-        try {
-            const res = await fetch(endpoint, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRF-Token': csrfToken
-                },
-                body: JSON.stringify({
-                    id,
-                    is_attended: nextChecked,
-                    csrf_token: csrfToken
-                })
-            });
-
-            const data = await res.json();
-            if (!res.ok || !data.ok) {
-                throw new Error(data.message || 'Gagal menyimpan status check-in.');
-            }
-
-            const confirmedState = Boolean(data.is_attended);
-            cb.checked = confirmedState;
-            if (labelWrap) labelWrap.classList.toggle('is-checked', confirmedState);
-            if (labelText) labelText.textContent = confirmedState ? 'Present' : 'Check In';
-            if (rowEl) rowEl.dataset.attended = confirmedState ? '1' : '0';
-
-            syncModalAttendance(id, confirmedState);
-            updateCounter();
-        } catch (err) {
-            cb.checked = !nextChecked;
-            if (labelWrap) labelWrap.classList.toggle('is-checked', !nextChecked);
-            if (labelText) labelText.textContent = !nextChecked ? 'Present' : 'Check In';
-            updateCounter();
-            alert(err.message || 'Terjadi kesalahan saat menyimpan.');
-        } finally {
-            cb.disabled = false;
-        }
-    });
-
-    const observer = new MutationObserver(updateCounter);
-    const tbody = document.getElementById('bookingsBody');
-    if (tbody) {
-        observer.observe(tbody, { attributes: true, subtree: true, attributeFilter: ['hidden', 'data-attended'] });
-    }
-
-    updateCounter();
-})();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script src="./assets/js/dashboard.js"></script>

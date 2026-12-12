@@ -1159,3 +1159,52 @@ body.dash-modal-open { overflow: hidden; }
         align-items: flex-start;
     }
 }
+
+.attendance-check.is-disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    transform: none;
+}
+
+.attendance-check.is-disabled:hover {
+    border-color: var(--dash-border);
+    background: var(--dash-bg);
+    transform: none;
+}
+
+.upcoming-table {
+    min-width: 780px;
+}
+
+.upcoming-table td:nth-child(5) {
+    padding-left: 0;
+}
+
+.upcoming-counter {
+    background: var(--badge-pending-bg);
+    color: var(--badge-pending-ink);
+}
+
+.upcoming-counter i {
+    color: var(--badge-pending-ink);
+}
+
+.upcoming-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 14px;
+    font-family: var(--font-montserrat);
+    font-size: clamp(12px, 1.15vw, 13.5px);
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--badge-pending-ink);
+    background: var(--badge-pending-bg);
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.upcoming-badge i {
+    font-size: 15px;
+    line-height: 1;
+}

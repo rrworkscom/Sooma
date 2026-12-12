@@ -15,6 +15,7 @@
 
     var bookings = DATA.bookings || {};
     var bookingOrder = Array.isArray(DATA.booking_order) ? DATA.booking_order.slice() : [];
+    var todayClasses = Array.isArray(DATA.today_classes) ? DATA.today_classes.slice() : [];
     var statusLabels = DATA.statusLabels || { check: 'Check', pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' };
     var PER_PAGE = DATA.perPage || 6;
     var fetchUrl = root.getAttribute('data-fetch-endpoint') || '';
@@ -38,6 +39,47 @@
         var p = (iso || '').split('-');
         if (p.length !== 3) return iso;
         return parseInt(p[2], 10) + ' ' + MONTHS_ID[parseInt(p[1], 10) - 1] + ' ' + p[0];
+    }
+
+    function parseItemStartTs(item) {
+        if (!item) return 0;
+        if (item.start_ts && Number(item.start_ts) > 0) {
+            return Number(item.start_ts);
+        }
+        var dateIso = String(item.date_iso || '');
+        var startTime = String(item.start_time || '');
+        if (!startTime) {
+            var rawSched = String(item.schedule || item.date_table || '');
+            var match = rawSched.match(/(\d{2}):(\d{2})\s*-\s*\d{2}:\d{2}/);
+            if (match) startTime = match[1] + ':' + match[2];
+        }
+        if (dateIso && startTime) {
+            var parsed = Date.parse(dateIso + 'T' + startTime + ':00+07:00');
+            if (!isNaN(parsed)) return Math.floor(parsed / 1000);
+        }
+        return 0;
+    }
+
+    function isWithinCheckInWindow(item, nowSec) {
+        var startTs = parseItemStartTs(item);
+        if (!startTs) return false;
+        var diff = startTs - nowSec;
+        return diff <= 3600 && diff >= -1800;
+    }
+
+    function formatUpcomingHours(diffSeconds) {
+        var totalMins = Math.max(1, Math.ceil(diffSeconds / 60));
+        var hours = Math.floor(totalMins / 60);
+        var mins = totalMins % 60;
+
+        if (hours >= 1 && mins === 0) {
+            return hours === 1 ? 'Upcoming in 1 hour' : 'Upcoming in ' + hours + ' hours';
+        }
+        if (hours >= 1) {
+            var hLabel = hours === 1 ? '1 hr' : hours + ' hrs';
+            return 'Upcoming in ' + hLabel + ' ' + mins + ' mins';
+        }
+        return 'Upcoming in ' + mins + ' mins';
     }
 
     function readStorageMap(key) {
@@ -83,6 +125,8 @@
                     class_level: 'Reformer Pilates — Beginner',
                     class_type: 'Regular',
                     date_iso: TODAY_ISO,
+                    start_time: '08:00',
+                    end_time: '09:00',
                     date_table: todayLabel + '<br><small>08:00 - 09:00</small>',
                     schedule: todayLabel + ' • 08:00 - 09:00 WIB',
                     medical: 'Lower back sensitivity',
@@ -100,6 +144,8 @@
                     class_level: 'Mat Pilates — Intermediate',
                     class_type: 'Regular',
                     date_iso: TODAY_ISO,
+                    start_time: '09:30',
+                    end_time: '10:30',
                     date_table: todayLabel + '<br><small>09:30 - 10:30</small>',
                     schedule: todayLabel + ' • 09:30 - 10:30 WIB',
                     medical: 'None',
@@ -118,6 +164,8 @@
                     class_type: 'Private',
                     is_accepted: true,
                     date_iso: TODAY_ISO,
+                    start_time: '11:00',
+                    end_time: '12:00',
                     date_table: todayLabel + '<br><small>11:00 - 12:00</small>',
                     schedule: todayLabel + ' • 11:00 - 12:00 WIB',
                     medical: 'Post-natal recovery',
@@ -137,6 +185,8 @@
                     class_level: 'Barre Sculpt — Beginner',
                     class_type: 'Regular',
                     date_iso: TODAY_ISO,
+                    start_time: '16:00',
+                    end_time: '17:00',
                     date_table: todayLabel + '<br><small>16:00 - 17:00</small>',
                     schedule: todayLabel + ' • 16:00 - 17:00 WIB',
                     medical: 'Mild left knee pain',
@@ -154,6 +204,8 @@
                     class_level: 'Reformer Flow — Intermediate',
                     class_type: 'Regular',
                     date_iso: TODAY_ISO,
+                    start_time: '18:30',
+                    end_time: '19:30',
                     date_table: todayLabel + '<br><small>18:30 - 19:30</small>',
                     schedule: todayLabel + ' • 18:30 - 19:30 WIB',
                     medical: 'None',
@@ -166,6 +218,7 @@
 
             dummies.forEach(function (d) {
                 if (deletedMap[d.id]) return;
+                d.start_ts = parseItemStartTs(d);
                 bookings[d.id] = d;
                 if (bookingOrder.indexOf(d.id) === -1) {
                     bookingOrder.push(d.id);
@@ -174,6 +227,9 @@
         }
 
         Object.keys(bookings).forEach(function (id) {
+            if (!bookings[id].start_ts) {
+                bookings[id].start_ts = parseItemStartTs(bookings[id]);
+            }
             if (Object.prototype.hasOwnProperty.call(attendanceMap, id)) {
                 bookings[id].is_attended = Boolean(attendanceMap[id]);
                 bookings[id].attended = Boolean(attendanceMap[id]);
@@ -240,10 +296,14 @@
         return html;
     }
 
-    function renderAttendanceCell(b) {
+    function renderAttendanceCell(b, canCheckIn) {
         var attended = isAttendedItem(b);
-        return '<label class="attendance-check' + (attended ? ' is-checked' : '') + '">' +
-            '<input type="checkbox" class="attendance-check__input js-toggle-attendance" data-id="' + escapeHtml(b.id) + '"' + (attended ? ' checked' : '') + '>' +
+        var disabledAttr = canCheckIn ? '' : ' disabled';
+        var disabledCls = canCheckIn ? '' : ' is-disabled';
+        var titleAttr = canCheckIn ? '' : ' title="Check-in is only open from 1 hour before until 30 minutes after class starts"';
+
+        return '<label class="attendance-check' + (attended ? ' is-checked' : '') + disabledCls + '"' + titleAttr + '>' +
+            '<input type="checkbox" class="attendance-check__input js-toggle-attendance" data-id="' + escapeHtml(b.id) + '"' + (attended ? ' checked' : '') + disabledAttr + '>' +
             '<span class="attendance-check__box" aria-hidden="true"><i class="ph-bold ph-check"></i></span>' +
             '<span class="attendance-check__label">' + (attended ? 'Present' : 'Check In') + '</span>' +
             '</label>';
@@ -288,7 +348,7 @@
         el.classList.toggle('is-error', !!isError);
         el.hidden = false;
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(function () { el.hidden = true; }, 3200);
+        toastTimer = setTimeout(function () { el.hidden = true; }, 3500);
     }
 
     function postToEndpoint(url, fields) {
@@ -523,8 +583,14 @@
         monthSelect.addEventListener('change', function () { updateChart(false); });
     }
 
+    /* ======================== DAILY ATTENDANCE & UPCOMING CLASSES ======================== */
     var tbody = $('bookingsBody');
     var emptyRow = $('bookingsEmpty');
+    var upcomingBody = $('upcomingClassesBody');
+    var upcomingEmpty = $('upcomingEmpty');
+    var upcomingSubtitle = $('upcomingSubtitle');
+    var upcomingTotalCount = $('upcomingTotalCount');
+
     var searchInput = $('filterSearch');
     var dateInput = $('filterDate');
     var dateText = $('filterDateText');
@@ -546,7 +612,20 @@
 
     function matchesDateAndConfirmed(row) {
         if (row.getAttribute('data-status') !== 'confirmed') return false;
-        if (state.date && row.getAttribute('data-date') !== state.date) return false;
+        var rowDate = row.getAttribute('data-date') || '';
+        if (state.date && rowDate !== state.date) return false;
+
+        if (state.date === TODAY_ISO) {
+            var id = row.getAttribute('data-id');
+            var item = bookings[id] || {
+                date_iso: rowDate,
+                start_ts: Number(row.getAttribute('data-start-ts') || 0)
+            };
+            var nowSec = Math.floor(Date.now() / 1000);
+            if (!isWithinCheckInWindow(item, nowSec)) {
+                return false;
+            }
+        }
         return true;
     }
 
@@ -579,7 +658,7 @@
             if (!state.date) {
                 scheduleDateLabel.textContent = 'All confirmed customer schedules';
             } else if (state.date === TODAY_ISO) {
-                scheduleDateLabel.textContent = 'Confirmed customers scheduled for today (' + formatIsoDate(state.date) + ')';
+                scheduleDateLabel.textContent = 'Active check-in window for today (' + formatIsoDate(state.date) + ') — 1 hr before to 30 mins after start';
             } else {
                 scheduleDateLabel.textContent = 'Confirmed customers scheduled for ' + formatIsoDate(state.date);
             }
@@ -652,6 +731,89 @@
         if (pagination) pagination.hidden = filtered.length === 0;
 
         renderPagination(totalPages);
+    }
+
+    function getTodayClassPool() {
+        if (Array.isArray(todayClasses) && todayClasses.length > 0) {
+            return todayClasses.slice();
+        }
+        var map = {};
+        var list = [];
+        getSortedBookingIds(bookings, bookingOrder).forEach(function (id) {
+            var b = bookings[id];
+            if (!b || String(b.date_iso || '') !== TODAY_ISO) return;
+            var key = [b.class_name, b.level, b.class_type, b.start_time, b.coach].join('|');
+            if (map[key]) return;
+            map[key] = true;
+            list.push({
+                class_name: b.class_name,
+                level: b.level,
+                class_type: b.class_type || 'Regular',
+                date_iso: b.date_iso,
+                start_time: b.start_time,
+                end_time: b.end_time,
+                start_ts: parseItemStartTs(b),
+                date_table: b.date_table,
+                coach: b.coach || '-'
+            });
+        });
+        list.sort(function (a, b) {
+            return parseItemStartTs(a) - parseItemStartTs(b);
+        });
+        return list;
+    }
+
+    function renderUpcomingClasses() {
+        if (!upcomingBody) return;
+
+        var nowSec = Math.floor(Date.now() / 1000);
+        var pool = getTodayClassPool();
+        var upcoming = pool.filter(function (cls) {
+            var startTs = parseItemStartTs(cls);
+            return (startTs - nowSec) > 3600;
+        });
+
+        Array.prototype.slice.call(upcomingBody.querySelectorAll('tr:not(#upcomingEmpty)')).forEach(function (r) {
+            r.remove();
+        });
+
+        if (upcomingSubtitle) {
+            upcomingSubtitle.textContent = 'Remaining classes scheduled for today (' + formatIsoDate(TODAY_ISO) + ')';
+        }
+        if (upcomingTotalCount) {
+            upcomingTotalCount.textContent = String(upcoming.length);
+        }
+
+        if (upcoming.length === 0) {
+            if (upcomingEmpty) upcomingEmpty.hidden = false;
+            return;
+        }
+
+        if (upcomingEmpty) upcomingEmpty.hidden = true;
+
+        var fragment = document.createDocumentFragment();
+        upcoming.forEach(function (cls, idx) {
+            var startTs = parseItemStartTs(cls);
+            var diffSec = startTs - nowSec;
+            var rawType = String(cls.class_type || 'Regular').trim() || 'Regular';
+            var typeLabel = rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase();
+
+            var tr = document.createElement('tr');
+            tr.className = 'js-upcoming-row' + (idx === upcoming.length - 1 ? ' is-last-visible' : '');
+
+            tr.innerHTML =
+                '<td>' + escapeHtml(cls.class_name) + '<br>' + escapeHtml(cls.level) + '</td>' +
+                '<td>' + escapeHtml(typeLabel) + '</td>' +
+                '<td>' + String(cls.date_table || '') + '</td>' +
+                '<td>' + escapeHtml(cls.coach || '-') + '</td>' +
+                '<td><span class="upcoming-badge"><i class="ph-bold ph-clock" aria-hidden="true"></i><span>' +
+                escapeHtml(formatUpcomingHours(diffSec)) +
+                '</span></span></td>';
+
+            fragment.appendChild(tr);
+        });
+
+        upcomingBody.insertBefore(fragment, upcomingEmpty);
     }
 
     function resetPageAndRender() {
@@ -750,6 +912,15 @@
         var id = checkbox.getAttribute('data-id');
         var item = bookings[id];
         if (!item) return;
+
+        var nowSec = Math.floor(Date.now() / 1000);
+        if (!isWithinCheckInWindow(item, nowSec)) {
+            checkbox.checked = Boolean(isAttendedItem(item));
+            toast('Check-in hanya dapat dilakukan mulai 1 jam sebelum kelas dimulai hingga 30 menit setelah kelas dimulai.', true);
+            rebuildTableRows();
+            render();
+            return;
+        }
 
         var nextState = Boolean(checkbox.checked);
         var prevState = !nextState;
@@ -941,16 +1112,21 @@
         if (!tbody) return;
         allRows().forEach(function (r) { r.remove(); });
 
+        var nowSec = Math.floor(Date.now() / 1000);
         var fragment = document.createDocumentFragment();
         getSortedBookingIds(bookings, bookingOrder).forEach(function (id) {
             var b = bookings[id];
             if (!isConfirmedItem(b)) return;
 
             var attended = isAttendedItem(b);
+            var startTs = parseItemStartTs(b);
+            var canCheckIn = (String(b.date_iso || '') === TODAY_ISO) && isWithinCheckInWindow(b, nowSec);
+
             var tr = document.createElement('tr');
             tr.setAttribute('data-id', b.id);
             tr.setAttribute('data-name', (b.name || '').toLowerCase());
             tr.setAttribute('data-date', b.date_iso || '');
+            tr.setAttribute('data-start-ts', String(startTs));
             tr.setAttribute('data-status', 'confirmed');
             tr.setAttribute('data-attended', attended ? '1' : '0');
 
@@ -961,7 +1137,7 @@
                 '<td class="js-class-type-cell">' + renderClassTypeCell(b) + '</td>' +
                 '<td>' + renderDateCell(b) + '</td>' +
                 '<td>' + escapeHtml(b.medical) + '</td>' +
-                '<td>' + renderAttendanceCell(b) + '</td>' +
+                '<td>' + renderAttendanceCell(b, canCheckIn) + '</td>' +
                 '<td><div class="row-actions">' +
                 '<button type="button" class="icon-btn js-view-detail" data-id="' + escapeHtml(b.id) + '" aria-haspopup="dialog" title="View detail"><i class="ph-fill ph-eye" style="font-size: 24px;"></i></button>' +
                 '<button type="button" class="icon-btn js-delete" data-id="' + escapeHtml(b.id) + '" title="Delete"><i class="ph-fill ph-trash" style="font-size: 23px;"></i></button>' +
@@ -976,6 +1152,7 @@
     var lastSnapshot = JSON.stringify({
         kpi: DATA.kpi || {},
         bookings: DATA.bookings || {},
+        today_classes: DATA.today_classes || [],
         chart: DATA.chart || {}
     });
 
@@ -991,6 +1168,7 @@
                 var snapshot = JSON.stringify({
                     kpi: fresh.kpi || {},
                     bookings: fresh.bookings || {},
+                    today_classes: fresh.today_classes || [],
                     chart: fresh.chart || {}
                 });
                 if (!force && snapshot === lastSnapshot) return;
@@ -1029,9 +1207,12 @@
 
                 bookings = fresh.bookings;
                 bookingOrder = Array.isArray(fresh.booking_order) ? fresh.booking_order.slice() : [];
+                todayClasses = Array.isArray(fresh.today_classes) ? fresh.today_classes.slice() : [];
+
                 injectDummyBookingsIfNeeded();
                 rebuildTableRows();
                 render();
+                renderUpcomingClasses();
             })
             .catch(function (err) {
                 console.warn('[dashboard.js] Auto-update gagal:', err);
@@ -1042,9 +1223,16 @@
         setInterval(function () { syncDashboard(false); }, 8000);
     }
 
+    setInterval(function () {
+        rebuildTableRows();
+        render();
+        renderUpcomingClasses();
+    }, 15000);
+
     injectDummyBookingsIfNeeded();
     initChart();
     syncDateUI();
     rebuildTableRows();
     render();
+    renderUpcomingClasses();
 })();
