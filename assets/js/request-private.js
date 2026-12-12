@@ -38,7 +38,7 @@
         document.getElementById('rp-res-category').textContent = (data.category || '') + ' Class';
         document.getElementById('rp-res-date').textContent = data.date_readable || '-';
         document.getElementById('rp-res-time').textContent = data.time_readable || '-';
-        document.getElementById('rp-res-coach').textContent = data.coach || 'Any Available Coach';
+        document.getElementById('rp-res-coach').textContent = data.coach || '-';
         document.getElementById('rp-res-level').textContent = data.level || 'Beginner';
         document.getElementById('rp-res-badge').innerHTML = escapeHtml(data.people_text || '1 Person') + ' &bull; ' + escapeHtml(data.session_scope || 'Private');
 
@@ -439,22 +439,28 @@
         var opt = classSelect.options[classSelect.selectedIndex];
         var catLabel = opt ? (opt.dataset.category || opt.dataset.name || '') : '';
         var targetProg = normalizeProgram(catLabel);
+        var coachOptions = Array.prototype.slice.call(coachSelect.options);
+        var firstEnabledOpt = null;
 
-        Array.prototype.slice.call(coachSelect.options).forEach(function (coachOpt) {
+        coachOptions.forEach(function (coachOpt) {
             if (!coachOpt.value) {
-                coachOpt.hidden = false;
-                coachOpt.disabled = false;
+                coachOpt.hidden = true;
+                coachOpt.disabled = true;
                 return;
             }
             var coachProg = normalizeProgram(coachOpt.dataset.program || 'all');
             var isMatch = (coachProg === 'all' || !targetProg || targetProg === 'all' || coachProg === targetProg);
             coachOpt.hidden = !isMatch;
             coachOpt.disabled = !isMatch;
+
+            if (isMatch && !firstEnabledOpt) {
+                firstEnabledOpt = coachOpt;
+            }
         });
 
         var selectedCoachOpt = coachSelect.options[coachSelect.selectedIndex];
-        if (selectedCoachOpt && selectedCoachOpt.disabled) {
-            coachSelect.value = '';
+        if (!selectedCoachOpt || selectedCoachOpt.disabled || !selectedCoachOpt.value) {
+            coachSelect.value = firstEnabledOpt ? firstEnabledOpt.value : '';
         }
     }
 
@@ -548,6 +554,7 @@
         var readableTime = formatTimeRange(timeSelect.value);
         var peopleText = qty + (qty === 1 ? ' Person' : ' People');
         var pkgState = syncPackages();
+        var hasCoach = Boolean(coachSelect && coachSelect.value);
 
         if (dayDisplay) {
             dayDisplay.innerHTML = 'Day: <strong>' + formatDayOnly(dateInput.value) + '</strong>';
@@ -561,7 +568,7 @@
         sumCat.textContent = opt.dataset.category + ' Class';
         sumDate.textContent = readableDate;
         sumTime.textContent = readableTime;
-        sumCoach.textContent = coachSelect.value || 'Any Available Coach';
+        sumCoach.textContent = hasCoach ? coachSelect.value : '-';
         sumLevel.textContent = levelSelect ? levelSelect.value : opt.dataset.level;
         slotsBadge.innerHTML = peopleText + ' &bull; ' + (qty > 1 ? 'Private Group' : 'Private');
 
@@ -576,7 +583,7 @@
             addAttendeeBtn.title = qty >= maxAttendees ? 'Maximum ' + maxAttendees + ' participants per private request' : '';
         }
 
-        submitBtn.disabled = !agreeBox.checked || !pkgState.ok || !dateState.ok;
+        submitBtn.disabled = !agreeBox.checked || !pkgState.ok || !dateState.ok || !hasCoach;
     }
 
     if (acceptTnc && tncModal) {
@@ -747,6 +754,12 @@
             return;
         }
 
+        if (!coachSelect || !coachSelect.value) {
+            showFormError('Please select a preferred coach before submitting your request.');
+            if (coachSelect) coachSelect.focus();
+            return;
+        }
+
         if (attendeeCount() > maxAttendees) {
             showFormError('Maximum ' + maxAttendees + ' participants per private request.');
             return;
@@ -792,7 +805,7 @@
         var qty = cards.length;
         var readableDate = formatDateReadable(dateInput.value);
         var readableTime = formatTimeRange(timeSelect.value);
-        var coachText = coachSelect.value || 'Any Available Coach';
+        var coachText = coachSelect.value;
         var levelText = levelSelect ? levelSelect.value : opt.dataset.level;
         var peopleText = qty + (qty === 1 ? ' Person' : ' People');
         var sessionScope = qty > 1 ? 'Private Group' : 'Private';

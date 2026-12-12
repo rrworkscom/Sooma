@@ -448,6 +448,16 @@ $maxDate     = $maxDateObj->format('Y-m-d');
 $activeClass = $classesList[0];
 $initDateObj = $minDateObj;
 
+$initTargetProg = rp_normalize_program((string) ($activeClass['category'] ?? $activeClass['class_name'] ?? ''));
+$defaultCoachName = '';
+foreach ($coachesList as $coachItem) {
+    $cProg = (string) ($coachItem['program'] ?? 'all');
+    if ($cProg === 'all' || !in_array($initTargetProg, ['reformer_pilates', 'regular_yoga'], true) || $cProg === $initTargetProg) {
+        $defaultCoachName = (string) $coachItem['name'];
+        break;
+    }
+}
+
 $timeSlots     = ['07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00'];
 $defaultSlot   = '10:00';
 $defaultEndDt  = (new DateTimeImmutable($minDate . ' ' . $defaultSlot, $studioTz))->modify('+1 hour');
@@ -479,7 +489,7 @@ $resHero      = (string) ($lastSubmitted['image'] ?? $activeClass['image']);
 $resTitle     = (string) ($lastSubmitted['class_name'] ?? $activeClass['class_name']);
 $resDate      = (string) ($lastSubmitted['date_readable'] ?? $initDateObj->format('l, j F Y'));
 $resTime      = (string) ($lastSubmitted['time_readable'] ?? $initTimeRange);
-$resCoach     = (string) ($lastSubmitted['coach'] ?? 'Any Available Coach');
+$resCoach     = (string) ($lastSubmitted['coach'] ?? ($defaultCoachName !== '' ? $defaultCoachName : '-'));
 $resLevel     = (string) ($lastSubmitted['level'] ?? 'Beginner');
 $resPeople    = (string) ($lastSubmitted['people_text'] ?? '1 Person');
 $resParts     = (string) ($lastSubmitted['participants'] ?? $currentUser['name']);
@@ -680,13 +690,23 @@ require __DIR__ . '/../includes/header.php';
                                 <div class="rp-grid-2">
                                     <div class="bd-field">
                                         <label class="bd-label" for="rp-coach">Preferred Coach</label>
-                                        <select class="bd-input rp-select" id="rp-coach" name="preferred_coach">
-                                            <option value="">Any Available Coach</option>
-                                            <?php foreach ($coachesList as $coachItem): ?>
-                                                <option value="<?= e($coachItem['name']) ?>" data-program="<?= e($coachItem['program']) ?>">
-                                                    Coach <?= e($coachItem['name']) ?>
-                                                </option>
-                                            <?php endforeach; ?>
+                                        <select class="bd-input rp-select" id="rp-coach" name="preferred_coach" required>
+                                            <?php if (empty($coachesList)): ?>
+                                                <option value="" disabled selected>No coach available</option>
+                                            <?php else: ?>
+                                                <?php foreach ($coachesList as $coachItem):
+                                                    $cProg = (string) ($coachItem['program'] ?? 'all');
+                                                    $cCompat = ($cProg === 'all' || !in_array($initTargetProg, ['reformer_pilates', 'regular_yoga'], true) || $cProg === $initTargetProg);
+                                                    $cSelected = ($defaultCoachName !== '' && $coachItem['name'] === $defaultCoachName);
+                                                ?>
+                                                    <option value="<?= e($coachItem['name']) ?>"
+                                                        data-program="<?= e($cProg) ?>"
+                                                        <?= $cSelected ? 'selected' : '' ?>
+                                                        <?= !$cCompat ? 'hidden disabled' : '' ?>>
+                                                        Coach <?= e($coachItem['name']) ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            <?php endif; ?>
                                         </select>
                                     </div>
 
@@ -881,7 +901,7 @@ require __DIR__ . '/../includes/header.php';
                         <li>
                             <i class="ph-fill ph-chalkboard-teacher"></i>
                             <div>
-                                Coach <strong id="rp-sum-coach">Any Available Coach</strong>
+                                Coach <strong id="rp-sum-coach"><?= e($defaultCoachName !== '' ? $defaultCoachName : '-') ?></strong>
                             </div>
                         </li>
                         <li>

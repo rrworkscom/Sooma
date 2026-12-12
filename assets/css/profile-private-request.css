@@ -76,6 +76,15 @@
     min-width: 145px;
 }
 
+/* Reset lebar tombol khusus halaman My Request agar tidak mengikuti 174px dari My Transaction */
+#txnListSection .txn-action__buttons {
+    width: auto;
+}
+
+#txnListSection .txn-action__buttons .btn-show-details {
+    width: auto;
+}
+
 .modal-tx-cta {
     margin-top: 20px;
     padding-top: 16px;
@@ -89,6 +98,7 @@
 }
 
 .modal-tx-cta .btn-show-details {
+    width: auto;
     text-decoration: none;
     display: inline-flex;
     align-items: center;
@@ -154,5 +164,16 @@
 
     .menu-list__item a {
         font-size: 17px;
+    }
+
+    #txnListSection .txn-action__buttons,
+    .txn-action__buttons {
+        flex-direction: row;
+        flex-wrap: wrap;
+        width: auto;
+    }
+
+    .txn-action__buttons .btn-show-details {
+        width: auto;
     }
 }
