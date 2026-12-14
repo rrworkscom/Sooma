@@ -765,21 +765,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit('Invalid request token.');
     }
 
-    $submittedMethod       = strtolower(trim((string) ($_POST['payment_method'] ?? 'dropin')));
-    $userChosenPackageId   = trim((string) ($_POST['package_id'] ?? $_POST['user_package_id'] ?? ''));
-    $postedAttendeesCount  = max(1, count((array) ($_POST['attendees'] ?? [])));
+    $submittedMethod      = strtolower(trim((string) ($_POST['payment_method'] ?? 'dropin')));
+    $userChosenPackageId  = $submittedMethod === 'package'
+        ? trim((string) ($_POST['package_id'] ?? $_POST['user_package_id'] ?? ''))
+        : '';
+    $postedAttendeesCount = max(1, count((array) ($_POST['attendees'] ?? [])));
 
-    if ($submittedMethod === 'package' && $userChosenPackageId === '') {
-        $autoPkg = bd_pick_earliest_compatible_package(
-            $packages,
-            (string) $class['category'],
-            (string) $class['class_name'],
-            $postedAttendeesCount,
-            (string) $class['type']
-        );
-        if ($autoPkg !== null) {
-            $_POST['package_id'] = (string) $autoPkg['id'];
+    if ($submittedMethod === 'package') {
+        if ($userChosenPackageId === '') {
+            $autoPkg = bd_pick_earliest_compatible_package(
+                $packages,
+                (string) $class['category'],
+                (string) $class['class_name'],
+                $postedAttendeesCount,
+                (string) $class['type']
+            );
+            if ($autoPkg !== null) {
+                $userChosenPackageId = (string) $autoPkg['id'];
+            }
         }
+        $_POST['package_id']      = $userChosenPackageId;
+        $_POST['user_package_id'] = $userChosenPackageId;
+    } else {
+        $_POST['package_id']      = '';
+        $_POST['user_package_id'] = '';
     }
 
     $data        = bd_parse_submission($_POST);
@@ -865,6 +874,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($resolvedUserPkgId > 0) {
                     $_SESSION['booking_draft']['selected_user_package_id'] = $resolvedUserPkgId;
                     $_SESSION['booking_selected_package'][$bookingDbId]    = $resolvedUserPkgId;
+                    try {
+                        $pdo->prepare("
+                            update sooma_wellness.bookings
+                               set user_package_id = :upid,
+                                   updated_at      = clock_timestamp()
+                             where booking_id          = :bid
+                               and payment_type_choice = 'package'
+                        ")->execute([
+                            ':upid' => $resolvedUserPkgId,
+                            ':bid'  => $bookingDbId,
+                        ]);
+                    } catch (Throwable $ignore) {
+                    }
+                }
+            } elseif ($bookingDbId > 0) {
+                unset($_SESSION['booking_selected_package'][$bookingDbId]);
+                try {
+                    $pdo->prepare("
+                        update sooma_wellness.bookings
+                           set user_package_id = null,
+                               updated_at      = clock_timestamp()
+                         where booking_id          = :bid
+                           and payment_type_choice <> 'package'
+                    ")->execute([
+                        ':bid' => $bookingDbId,
+                    ]);
+                } catch (Throwable $ignore) {
                 }
             }
 
@@ -927,13 +963,17 @@ $initResolvedType   = bd_resolve_target_class_type((string) $class['type'], (str
 $initTargetLabel    = bd_target_full_label((string) $class['category'], (string) $class['class_name'], $initResolvedType);
 
 $compatiblePackagesCount = 0;
-$earliestCompatiblePkgId = '';
+$earliestCompatiblePkg   = bd_pick_earliest_compatible_package(
+    $packages,
+    (string) $class['category'],
+    (string) $class['class_name'],
+    $initAttendeesCount,
+    (string) $class['type']
+);
+$earliestCompatiblePkgId = $earliestCompatiblePkg !== null ? (string) ($earliestCompatiblePkg['id'] ?? '') : '';
 foreach ($packages as $pkg) {
     if (bd_is_package_compatible($pkg, (string) $class['category'], (string) $class['class_name'], (string) $class['type'], $initAttendeesCount)) {
         $compatiblePackagesCount++;
-        if ($earliestCompatiblePkgId === '') {
-            $earliestCompatiblePkgId = (string) $pkg['id'];
-        }
     }
 }
 $hasMultipleCompatiblePackages = $compatiblePackagesCount > 1;
@@ -1057,15 +1097,17 @@ require __DIR__ . '/../includes/header.php';
                             <?php endif; ?>
                         </p>
 
-                        <?php foreach ($packages as $pkg):
+                        <?php
+                        $isPackageMethod = ($old['payment_method'] === 'package');
+                        foreach ($packages as $pkg):
                             $pkgIdStr    = (string) ($pkg['id'] ?? '');
                             $pkgProgKey  = bd_package_program_key($pkg);
                             $pkgTypeKey  = bd_package_type_key($pkg);
                             $isCompat    = bd_is_package_compatible($pkg, (string) $class['category'], (string) $class['class_name'], (string) $class['type'], $initAttendeesCount);
                             $isEarliest  = $hasMultipleCompatiblePackages && $isCompat && ($pkgIdStr === $earliestCompatiblePkgId);
-                            $isChecked   = $isCompat && (
+                            $isChecked   = $isPackageMethod && $isCompat && (
                                 ($pkgIdStr !== '' && $pkgIdStr === $old['package_id'])
-                                || !$hasMultipleCompatiblePackages
+                                || ($old['package_id'] === '' && $pkgIdStr === $earliestCompatiblePkgId)
                             );
                             $boughtStr   = bd_format_short_date($pkg['purchased_at'] ?? null);
                             $expStr      = bd_format_short_date($pkg['expired_at'] ?? null);

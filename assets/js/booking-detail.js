@@ -395,16 +395,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function getTargetFullLabel(resolvedType) {
         var progKey = normalizeProgram(form.dataset.classCategory || form.dataset.className || '');
-        var progLabel = progKey === 'reformer_pilates' ?
-            'Reformer Pilates' :
-            (progKey === 'regular_yoga' ? 'Regular Yoga' : (form.dataset.classCategory || form.dataset.className || ''));
-        var typeLabel = resolvedType === 'private_group' ?
-            'Private Group' :
-            (resolvedType === 'private' ? 'Private' : 'Group');
+        var progLabel = progKey === 'reformer_pilates'
+            ? 'Reformer Pilates'
+            : (progKey === 'regular_yoga' ? 'Regular Yoga' : (form.dataset.classCategory || form.dataset.className || ''));
+        var typeLabel = resolvedType === 'private_group'
+            ? 'Private Group'
+            : (resolvedType === 'private' ? 'Private' : 'Group');
         return (typeLabel + ' ' + progLabel).trim();
     }
 
-    function syncPackageCompatibility(requiredSessions) {
+    function syncPackageCompatibility(requiredSessions, isPackageMethod) {
         var targetProg = normalizeProgram(form.dataset.classCategory || form.dataset.className || '');
         var targetType = resolveTargetClassType(requiredSessions);
         var targetLabel = getTargetFullLabel(targetType);
@@ -412,6 +412,21 @@ document.addEventListener('DOMContentLoaded', () => {
         var emptyBox = document.getElementById('bd-packages-empty');
         var emptyTitle = document.getElementById('bd-packages-empty-title');
         var emptyDesc = document.getElementById('bd-packages-empty-desc');
+
+        // Hanya auto-select & pilih package ketika customer memilih method pay = package
+        if (!isPackageMethod) {
+            radios.forEach(function (r) {
+                r.checked = false;
+                var wrap = r.closest('.bd-package');
+                if (wrap) {
+                    wrap.classList.remove('is-auto-default');
+                }
+            });
+            if (clearPkgBtn) {
+                clearPkgBtn.hidden = true;
+            }
+            return null;
+        }
 
         var checkedRadio = null;
         var compatibleRadios = [];
@@ -463,16 +478,22 @@ document.addEventListener('DOMContentLoaded', () => {
             if (firstTag) {
                 firstTag.hidden = false;
             }
-        } else if (compatibleRadios.length === 1) {
-            compatibleRadios[0].checked = true;
-            checkedRadio = compatibleRadios[0];
+        }
+
+        // Auto-select package pertama yang kompatibel jika belum ada yang dipilih customer
+        if (!checkedRadio && hasCompatible) {
+            var autoTarget = firstEnoughCompatible || firstCompatible;
+            if (autoTarget) {
+                autoTarget.checked = true;
+                checkedRadio = autoTarget;
+            }
         }
 
         if (packagesHint) {
             packagesHint.hidden = !hasCompatible;
-            packagesHint.textContent = hasMultipleSamePackages ?
-                'Select the package you want to use, or leave unselected to automatically use your earliest purchased package.' :
-                'Your compatible package is selected automatically.';
+            packagesHint.textContent = hasMultipleSamePackages
+                ? 'Select the package you want to use (defaults to your earliest purchased package).'
+                : 'Your compatible package is selected automatically.';
         }
 
         if (emptyBox) {
@@ -488,13 +509,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         var effectiveRadio = checkedRadio || firstEnoughCompatible || firstCompatible;
-        if (!checkedRadio && effectiveRadio) {
-            var defWrap = effectiveRadio.closest('.bd-package');
-            if (defWrap) defWrap.classList.add('is-auto-default');
-        }
         if (clearPkgBtn) {
+            var earliestRadio = firstEnoughCompatible || firstCompatible;
             clearPkgBtn.textContent = 'Use Earliest Package';
-            clearPkgBtn.hidden = !hasMultipleSamePackages || !checkedRadio;
+            clearPkgBtn.hidden = !hasMultipleSamePackages || !checkedRadio || checkedRadio === earliestRadio;
         }
         return effectiveRadio;
     }
@@ -520,7 +538,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function resolveEffectivePackageRadio() {
-        return syncPackageCompatibility(count());
+        return syncPackageCompatibility(count(), method() === 'package');
     }
 
     function pkgRemaining() {
@@ -535,7 +553,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function refresh() {
         var n = count(),
             isPackage = method() === 'package';
-        var effectivePkg = syncPackageCompatibility(n);
+        var effectivePkg = syncPackageCompatibility(n, isPackage);
         var amount = '<em>Rp</em>' + (price * n).toLocaleString('en-US');
         subtotalEl.innerHTML = amount;
         totalEl.innerHTML = amount;
@@ -748,9 +766,9 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             slotRefresh.hidden = false;
             slotTitle.textContent = isFull ? 'This slot is no longer available' : 'We could not verify your booking';
-            slotText.textContent = text || (isFull ?
-                'Oops, sorry! The last spot in your selected class has just been booked. Kindly choose another available class.' :
-                'Please try again in a moment.');
+            slotText.textContent = text || (isFull
+                ? 'Oops, sorry! The last spot in your selected class has just been booked. Kindly choose another available class.'
+                : 'Please try again in a moment.');
             slotBack.hidden = !isFull;
             slotRefresh.textContent = isFull ? 'Refresh Availability' : 'Try Again';
         }
@@ -829,9 +847,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         var fd = new FormData(form);
         var n = count();
-        var finalTotal = (method() === 'dropin' && typeof window.bdGetFinalTotal === 'function') ?
-            window.bdGetFinalTotal(price, n) :
-            (price * n);
+        var finalTotal = (method() === 'dropin' && typeof window.bdGetFinalTotal === 'function')
+            ? window.bdGetFinalTotal(price, n)
+            : (price * n);
 
         if (method() === 'package') {
             var effPkg = resolveEffectivePackageRadio();
@@ -839,6 +857,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 fd.set('package_id', effPkg.value);
                 fd.set('user_package_id', effPkg.value);
             }
+        } else {
+            fd.delete('package_id');
+            fd.delete('user_package_id');
         }
 
         fd.append('attendee_count', String(n));

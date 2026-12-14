@@ -99,7 +99,6 @@
 
   var packageBox = isPackageMode ? (document.querySelector('.pay-package-box') || root) : null;
   var packageForm = document.getElementById('pay-package-form');
-  var clearPkgBtn = document.getElementById('pay-pkg-clear');
   var packageRadios = packageForm
     ? Array.prototype.slice.call(packageForm.querySelectorAll('input[name="user_package_id"]'))
     : [];
@@ -155,7 +154,6 @@
     var enabled = getEnabledPackageRadios();
     var checked = enabled.find(function (r) { return r.checked; });
     var earliest = enabled.find(function (r) { return r.dataset.earliest === '1'; }) || enabled[0];
-    var isSingle = enabled.length <= 1;
 
     packageRadios.forEach(function (r) {
       var wrap = r.closest('.pay-pkg-option');
@@ -163,10 +161,6 @@
         wrap.classList.toggle('is-auto-default', !checked && r === earliest);
       }
     });
-
-    if (clearPkgBtn) {
-      clearPkgBtn.hidden = isSingle || !checked;
-    }
 
     if (packageSubmitBtn && status === 'waiting') {
       packageSubmitBtn.disabled = enabled.length === 0;
@@ -439,16 +433,6 @@
         syncPackageHighlight();
       });
     });
-
-    if (clearPkgBtn) {
-      clearPkgBtn.addEventListener('click', function () {
-        packageRadios.forEach(function (r) {
-          r.checked = false;
-        });
-        say('', '');
-        syncPackageHighlight();
-      });
-    }
 
     syncPackageHighlight();
 

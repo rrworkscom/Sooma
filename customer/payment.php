@@ -300,6 +300,10 @@ try {
     }
 
     if ($booking && $booking['payment_method'] === 'package') {
+        $heldRejectedUpId = ($booking['status'] === 'payment_rejected')
+            ? (int) ($booking['user_package_id'] ?? 0)
+            : 0;
+
         $stPkgs = $pdo->prepare("
             select up.user_package_id,
                    up.package_id,
@@ -330,7 +334,7 @@ try {
         ");
         $stPkgs->execute([
             ':cid'       => (int) $booking['customer_id'],
-            ':held_upid' => (int) ($booking['user_package_id'] ?? 0),
+            ':held_upid' => $heldRejectedUpId,
         ]);
         $userPackages = $stPkgs->fetchAll(PDO::FETCH_ASSOC) ?: [];
     }
@@ -448,7 +452,6 @@ if ($rejectReason === '' && !empty($booking['payment_admin_note'])) {
     }
 }
 
-// Fallback agar transaksi rejected yang belum memiliki kolom rejection_reason tetap bisa re-upload
 if ($isRejectedPayment && $rejectReason === '') {
     $rejectReason = 'wrong_receipt';
 }
@@ -655,7 +658,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $reply(false, 'This booking can no longer be confirmed. Please refresh the page.', 409);
             }
 
-            $alreadyDeductedUpId = (int) ($lockedBook['user_package_id'] ?? 0);
+            $wasAlreadyDeducted  = ($lockedBook['booking_status'] === 'payment_rejected' && (int) ($lockedBook['user_package_id'] ?? 0) > 0);
+            $alreadyDeductedUpId = $wasAlreadyDeducted ? (int) $lockedBook['user_package_id'] : 0;
 
             $stLockPkgs = $pdo->prepare("
                 select up.user_package_id,
@@ -829,6 +833,9 @@ if ($isRejectedPayment) {
     }
 }
 
+$wasRejectedDeductedId = ($rawBookingStatus === 'payment_rejected' && !empty($booking['user_package_id']))
+    ? (int) $booking['user_package_id']
+    : 0;
 $compatiblePayPackages = [];
 $earliestPayPackageId  = 0;
 if ($showPackageView) {
@@ -839,7 +846,7 @@ if ($showPackageView) {
         }
         $up['is_compatible'] = true;
         $compatiblePayPackages[] = $up;
-        $effRem = (int) $up['remaining'] + ((int) $up['user_package_id'] === $savedPreselectedUpId ? $attendeeCnt : 0);
+        $effRem = (int) $up['remaining'] + ((int) $up['user_package_id'] === $wasRejectedDeductedId ? $attendeeCnt : 0);
         if ($earliestPayPackageId === 0 && $effRem >= $attendeeCnt) {
             $earliestPayPackageId = (int) $up['user_package_id'];
         }
@@ -852,7 +859,8 @@ if ($showPackageView) {
 $preselectedUpId = $savedPreselectedUpId;
 $hasValidPreselection = false;
 foreach ($compatiblePayPackages as $up) {
-    if ((int) $up['user_package_id'] === $preselectedUpId && !empty($up['is_compatible'])) {
+    $effRem = (int) $up['remaining'] + ((int) $up['user_package_id'] === $wasRejectedDeductedId ? $attendeeCnt : 0);
+    if ((int) $up['user_package_id'] === $preselectedUpId && !empty($up['is_compatible']) && $effRem >= $attendeeCnt) {
         $hasValidPreselection = true;
         break;
     }
@@ -943,20 +951,15 @@ require __DIR__ . '/../includes/header.php';
                             <div class="pay-pkg-selector" id="pay-pkg-selector" data-single="<?= $hasMultiplePackages ? '0' : '1' ?>">
                                 <div class="pay-pkg-selector__head">
                                     <span class="pay-pkg-selector__title">Select Package</span>
-                                    <?php if ($hasMultiplePackages): ?>
-                                        <button type="button" class="pay-pkg-selector__clear" id="pay-pkg-clear" <?= $preselectedUpId > 0 ? '' : 'hidden' ?>>
-                                            Use Earliest Package
-                                        </button>
-                                    <?php endif; ?>
                                 </div>
                                 <?php foreach ($compatiblePayPackages as $up):
                                     $upId       = (int) $up['user_package_id'];
                                     $isCompat   = !empty($up['is_compatible']);
-                                    $effRem     = (int) $up['remaining'] + ($upId === $savedPreselectedUpId ? $attendeeCnt : 0);
+                                    $effRem     = (int) $up['remaining'] + ($upId === $wasRejectedDeductedId ? $attendeeCnt : 0);
                                     $hasEnough  = $effRem >= $attendeeCnt;
                                     $canPick    = $isCompat && $hasEnough;
                                     $isEarliest = ($upId === $earliestPayPackageId);
-                                    $isChecked  = ($canPick && ($upId === $preselectedUpId || !$hasMultiplePackages));
+                                    $isChecked  = ($canPick && ($upId === $preselectedUpId || ($preselectedUpId === 0 && $isEarliest)));
                                 ?>
                                     <label class="pay-pkg-option<?= !$canPick ? ' is-disabled' : '' ?>">
                                         <input type="radio"
@@ -1193,9 +1196,7 @@ require __DIR__ . '/../includes/header.php';
 
         var pkgForm = document.getElementById('pay-package-form');
         if (!pkgForm) return;
-        var clearBtn = document.getElementById('pay-pkg-clear');
         var radios = Array.prototype.slice.call(pkgForm.querySelectorAll('input[name="user_package_id"]'));
-        var isSinglePackage = radios.length <= 1;
 
         function syncPayPackageHighlight() {
             var checked = radios.find(function(r) {
@@ -1214,23 +1215,11 @@ require __DIR__ . '/../includes/header.php';
                     wrap.classList.toggle('is-auto-default', !checked && r === earliest);
                 }
             });
-            if (clearBtn) {
-                clearBtn.hidden = isSinglePackage || !checked;
-            }
         }
 
         radios.forEach(function(r) {
             r.addEventListener('change', syncPayPackageHighlight);
         });
-
-        if (clearBtn && !isSinglePackage) {
-            clearBtn.addEventListener('click', function() {
-                radios.forEach(function(r) {
-                    r.checked = false;
-                });
-                syncPayPackageHighlight();
-            });
-        }
 
         syncPayPackageHighlight();
     })();

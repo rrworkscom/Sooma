@@ -26,6 +26,117 @@ header('Content-Type: application/json; charset=utf-8');
 require __DIR__ . '/../includes/booking-service.php';
 
 /**
+ * Normalisasi kategori program kelas (Reformer Pilates / Regular Yoga / All).
+ */
+function vs_normalize_program(string $raw): string
+{
+    $v = strtolower(trim($raw));
+    if ($v === '' || $v === 'all' || $v === 'all classes' || str_contains($v, 'all class')) {
+        return 'all';
+    }
+    if (str_contains($v, 'pilates') || str_contains($v, 'reformer') || str_contains($v, 'mat')) {
+        return 'reformer_pilates';
+    }
+    if (str_contains($v, 'yoga')) {
+        return 'regular_yoga';
+    }
+    return $v;
+}
+
+/**
+ * Normalisasi tipe kelas paket atau sesi (group / private / private_group / all).
+ */
+function vs_normalize_class_type(string $raw): string
+{
+    $v = strtolower(trim($raw));
+    if ($v === '') {
+        return '';
+    }
+    if (
+        str_contains($v, 'private group') ||
+        str_contains($v, 'private_group') ||
+        str_contains($v, 'private-group') ||
+        str_contains($v, 'semi private') ||
+        str_contains($v, 'semi-private')
+    ) {
+        return 'private_group';
+    }
+    if (str_contains($v, 'private')) {
+        return 'private';
+    }
+    if (str_contains($v, 'group')) {
+        return 'group';
+    }
+    if ($v === 'all' || $v === 'all types' || str_contains($v, 'all type')) {
+        return 'all';
+    }
+    return '';
+}
+
+/**
+ * Validasi kompatibilitas paket terhadap program kelas, tipe kelas, dan jumlah peserta.
+ */
+function vs_is_package_compatible(
+    array $pkg,
+    string $targetCategory,
+    string $targetClassName,
+    string $targetClassType,
+    int $attendeeCount
+): bool {
+    $pkgProg = 'all';
+    foreach (['category', 'name'] as $field) {
+        if (!empty($pkg[$field])) {
+            $norm = vs_normalize_program((string) $pkg[$field]);
+            if (in_array($norm, ['all', 'reformer_pilates', 'regular_yoga'], true)) {
+                $pkgProg = $norm;
+                break;
+            }
+        }
+    }
+
+    $targetProg = vs_normalize_program($targetCategory);
+    if (!in_array($targetProg, ['reformer_pilates', 'regular_yoga'], true)) {
+        $targetProg = vs_normalize_program($targetClassName);
+    }
+
+    if (
+        $pkgProg !== 'all' &&
+        in_array($targetProg, ['reformer_pilates', 'regular_yoga'], true) &&
+        $pkgProg !== $targetProg
+    ) {
+        return false;
+    }
+
+    $nameCombined = trim(implode(' ', array_filter([
+        (string) ($pkg['name'] ?? ''),
+        (string) ($pkg['type'] ?? ''),
+    ])));
+    $pkgType = vs_normalize_class_type($nameCombined);
+
+    if (!in_array($pkgType, ['private_group', 'private', 'group'], true) && !empty($pkg['pkg_class_type'])) {
+        $pkgType = vs_normalize_class_type((string) $pkg['pkg_class_type']);
+    }
+
+    if ($pkgType === '') {
+        $pkgType = 'group';
+    }
+
+    if ($pkgType === 'all') {
+        return true;
+    }
+
+    $isPrivate = str_contains(strtolower($targetClassType . ' ' . $targetClassName), 'private');
+    if ($isPrivate) {
+        if ($attendeeCount > 1 || str_contains(strtolower($targetClassType), 'group')) {
+            return in_array($pkgType, ['private_group', 'group'], true);
+        }
+        return $pkgType === 'private';
+    }
+
+    return $pkgType === 'group';
+}
+
+/**
  * Validasi aturan voucher di sisi server dan hitung total akhir setelah diskon.
  */
 function vs_apply_voucher(
@@ -130,8 +241,28 @@ $scheduleId  = (int) ($_POST['schedule_id'] ?? 0);
 $classQuery  = bd_sanitize_class_query((string) ($_POST['class_query'] ?? ''));
 $data        = bd_parse_submission($_POST);
 $packages    = bd_get_packages($userId);
-$errors      = bd_validate_submission($data, $packages);
 $voucherCode = strtoupper(trim((string) ($_POST['voucher_code'] ?? '')));
+
+// Aturan 1 & 2: Normalisasi payment_method dan ambil user_package_id (atau package_id)
+$paymentMethod = strtolower(trim((string) ($_POST['payment_method'] ?? $data['payment_method'] ?? 'dropin')));
+if (!in_array($paymentMethod, ['dropin', 'package'], true)) {
+    $paymentMethod = 'dropin';
+}
+$data['payment_method'] = $paymentMethod;
+
+$rawUserPkgStr = trim((string) ($_POST['user_package_id'] ?? ''));
+if ($rawUserPkgStr === '' || (int) $rawUserPkgStr <= 0) {
+    $rawUserPkgStr = trim((string) ($_POST['package_id'] ?? ''));
+}
+$requestedUserPackageId = ($paymentMethod === 'package') ? max(0, (int) $rawUserPkgStr) : 0;
+
+if ($paymentMethod !== 'package') {
+    $data['user_package_id'] = null;
+    $data['package_id']      = null;
+} else {
+    $data['user_package_id'] = $requestedUserPackageId > 0 ? $requestedUserPackageId : null;
+    $data['package_id']      = $requestedUserPackageId > 0 ? $requestedUserPackageId : null;
+}
 
 try {
     $pdo = bd_pdo();
@@ -149,6 +280,153 @@ try {
     }
 
     $customerId = bd_get_or_create_customer_id($pdo, $userId);
+
+    // Ambil detail kelas dari jadwal untuk validasi kompatibilitas paket & batas peserta
+    $targetClassName = (string) ($classQuery['className'] ?? '');
+    $targetCategory  = (string) ($classQuery['category'] ?? '');
+    $targetClassType = (string) ($classQuery['type'] ?? '');
+    $slotCap         = 0;
+
+    if ($scheduleId > 0) {
+        $stSched = $pdo->prepare("
+            SELECT cs.member_slot,
+                   COALESCE(mc.class_name, '') AS class_name,
+                   COALESCE(NULLIF(TRIM(to_jsonb(mc)->>'category'), ''), mc.class_name, '') AS category,
+                   COALESCE(NULLIF(TRIM(to_jsonb(cs)->>'class_type'), ''), NULLIF(TRIM(to_jsonb(mc)->>'class_type'), ''), '') AS class_type
+              FROM sooma_wellness.class_schedules cs
+              LEFT JOIN sooma_wellness.master_classes mc ON mc.class_id = cs.class_id
+             WHERE cs.schedule_id = :sid
+             LIMIT 1
+        ");
+        $stSched->execute([':sid' => $scheduleId]);
+        $schedRow = $stSched->fetch(PDO::FETCH_ASSOC);
+        if ($schedRow) {
+            $slotCap = (int) ($schedRow['member_slot'] ?? 0);
+            if (trim((string) $schedRow['class_name']) !== '') {
+                $targetClassName = (string) $schedRow['class_name'];
+            }
+            if (trim((string) $schedRow['category']) !== '') {
+                $targetCategory = (string) $schedRow['category'];
+            }
+            if (trim((string) $schedRow['class_type']) !== '') {
+                $targetClassType = (string) $schedRow['class_type'];
+            }
+        }
+    }
+
+    // Tentukan batas maksimal attendee (2 untuk reguler, atau kapasitas kelas untuk private)
+    $maxBookingLimit  = 2;
+    $isPrivateSession = stripos($targetClassType, 'private') !== false
+        || stripos($targetClassName, 'private') !== false;
+
+    if ($isPrivateSession) {
+        $maxBookingLimit = $slotCap > 0 ? $slotCap : max(4, (int) ($classQuery['capacity'] ?? 4));
+    }
+
+    $attendeeCount = count($data['attendees'] ?? []);
+    if ($attendeeCount < 1 || $attendeeCount > $maxBookingLimit) {
+        echo json_encode(['status' => 'invalid']);
+        exit;
+    }
+
+    // Aturan 2 & 3: Validasi paket jika payment_method === 'package'
+    $validatedUserPackageId    = null;
+    $validatedMasterPackageId  = null;
+
+    if ($paymentMethod === 'package') {
+        $pkgBaseSql = "
+            SELECT up.user_package_id,
+                   up.package_id,
+                   up.remaining_sessions,
+                   COALESCE(pkg.package_name, 'Class Package') AS name,
+                   COALESCE(
+                       NULLIF(TRIM(to_jsonb(pkg)->>'variant_label'), ''),
+                       COALESCE(pkg.total_sessions, 1)::text || ' Sessions'
+                   ) AS type,
+                   COALESCE(
+                       NULLIF(TRIM(to_jsonb(pkg)->>'class_type'), ''),
+                       NULLIF(TRIM(to_jsonb(pkg)->>'package_type'), ''),
+                       ''
+                   ) AS pkg_class_type,
+                   COALESCE(mc.class_name, 'All Classes') AS category
+              FROM sooma_wellness.user_packages up
+              JOIN sooma_wellness.packages pkg ON pkg.package_id = up.package_id
+              LEFT JOIN sooma_wellness.master_classes mc ON mc.class_id = pkg.class_id
+             WHERE up.customer_id = :cid
+               AND LOWER(COALESCE(NULLIF(TRIM(to_jsonb(up)->>'status'), ''), 'active')) = 'active'
+               AND (up.expired_at IS NULL OR up.expired_at > clock_timestamp())
+        ";
+
+        if ($requestedUserPackageId > 0) {
+            // Gunakan user_package_id yang dipilih user, jangan diganti ke paket paling awal dibeli
+            $stPkg = $pdo->prepare($pkgBaseSql . " AND up.user_package_id = :upid LIMIT 1");
+            $stPkg->execute([
+                ':cid'  => $customerId,
+                ':upid' => $requestedUserPackageId,
+            ]);
+            $pkgRow = $stPkg->fetch(PDO::FETCH_ASSOC);
+
+            if (!$pkgRow) {
+                echo json_encode([
+                    'status'  => 'error',
+                    'message' => 'Paket yang dipilih tidak ditemukan, tidak aktif, atau sudah kedaluwarsa.'
+                ]);
+                exit;
+            }
+
+            if (!vs_is_package_compatible($pkgRow, $targetCategory, $targetClassName, $targetClassType, $attendeeCount)) {
+                echo json_encode([
+                    'status'  => 'error',
+                    'message' => 'Paket yang dipilih tidak berlaku untuk kelas ini.'
+                ]);
+                exit;
+            }
+
+            if ((int) $pkgRow['remaining_sessions'] < $attendeeCount) {
+                echo json_encode([
+                    'status'  => 'error',
+                    'message' => 'Sisa sesi pada paket yang dipilih tidak mencukupi (' . $attendeeCount . ' sesi dibutuhkan).'
+                ]);
+                exit;
+            }
+
+            $validatedUserPackageId   = (int) $pkgRow['user_package_id'];
+            $validatedMasterPackageId = (int) $pkgRow['package_id'];
+        } else {
+            // Hanya jika input user_package_id kosong, cari paket aktif paling awal dibeli yang kompatibel & cukup sesi
+            $stAllPkgs = $pdo->prepare($pkgBaseSql . " ORDER BY up.purchased_at ASC NULLS LAST, up.user_package_id ASC");
+            $stAllPkgs->execute([':cid' => $customerId]);
+            $candidateRows = $stAllPkgs->fetchAll(PDO::FETCH_ASSOC);
+
+            foreach ($candidateRows as $cand) {
+                if (
+                    vs_is_package_compatible($cand, $targetCategory, $targetClassName, $targetClassType, $attendeeCount) &&
+                    (int) $cand['remaining_sessions'] >= $attendeeCount
+                ) {
+                    $validatedUserPackageId   = (int) $cand['user_package_id'];
+                    $validatedMasterPackageId = (int) $cand['package_id'];
+                    break;
+                }
+            }
+
+            if ($validatedUserPackageId === null) {
+                echo json_encode([
+                    'status'  => 'error',
+                    'message' => 'Silakan pilih paket aktif yang sesuai dan memiliki sisa sesi mencukupi.'
+                ]);
+                exit;
+            }
+        }
+
+        $data['user_package_id'] = $validatedUserPackageId;
+        $data['package_id']      = $validatedUserPackageId;
+    }
+
+    $errors = bd_validate_submission($data, $packages);
+    if ($errors) {
+        echo json_encode(['status' => 'invalid']);
+        exit;
+    }
 
     // Ambil birthdate customer untuk validasi GENZ100
     $customerBirthdate = (string) (
@@ -223,26 +501,8 @@ try {
         $hasAcceptedPrivate = false;
     }
 
-    // Tentukan batas maksimal attendee (2 untuk reguler, atau kapasitas kelas untuk private)
-    $maxBookingLimit = 2;
-    $isPrivateSession = stripos((string) ($classQuery['type'] ?? ''), 'private') !== false
-        || stripos((string) ($classQuery['className'] ?? ''), 'private') !== false;
-
-    if ($isPrivateSession) {
-        $stCap = $pdo->prepare("SELECT member_slot FROM sooma_wellness.class_schedules WHERE schedule_id = :sid LIMIT 1");
-        $stCap->execute([':sid' => $scheduleId]);
-        $slotCap = (int) $stCap->fetchColumn();
-        $maxBookingLimit = $slotCap > 0 ? $slotCap : max(4, (int) ($classQuery['capacity'] ?? 4));
-    }
-
-    $attendeeCount = count($data['attendees']);
-    if ($errors || $attendeeCount < 1 || $attendeeCount > $maxBookingLimit) {
-        echo json_encode(['status' => 'invalid']);
-        exit;
-    }
-
     // Validasi awal voucher sebelum menahan/membuat booking
-    if ($data['payment_method'] === 'dropin' && $voucherCode !== '') {
+    if ($paymentMethod === 'dropin' && $voucherCode !== '') {
         $preCheck = vs_apply_voucher(
             $voucherCode,
             $attendeeCount,
@@ -270,7 +530,7 @@ try {
         $serverTotal         = $baseSubtotal;
         $discountAmount      = 0;
 
-        if ($data['payment_method'] === 'dropin') {
+        if ($paymentMethod === 'dropin') {
             $voucherCalc = vs_apply_voucher(
                 $voucherCode,
                 $attendeeCount,
@@ -302,6 +562,15 @@ try {
             $result['booking']['total'] = $serverTotal;
         }
 
+        // Pastikan payload booking sebelum disimpan ke session bersih sesuai payment_method
+        $result['booking']['payment_method'] = $paymentMethod;
+        if ($paymentMethod !== 'package') {
+            unset($result['booking']['user_package_id'], $result['booking']['package_id']);
+        } else {
+            $result['booking']['user_package_id'] = $validatedUserPackageId;
+            $result['booking']['package_id']      = $validatedUserPackageId;
+        }
+
         bd_store_booking_session($result['booking'], $classQuery);
 
         $bookingDbId = (int) (
@@ -311,8 +580,121 @@ try {
             ?? 0
         );
 
-        // Simpan / perbarui data voucher untuk dibaca oleh payment.php
         if ($bookingDbId > 0) {
+            // Pastikan kolom user_package_id tersedia di sooma_wellness.bookings
+            try {
+                $pdo->exec("ALTER TABLE sooma_wellness.bookings ADD COLUMN IF NOT EXISTS user_package_id INT");
+            } catch (Throwable $ignore) {
+            }
+
+            $stBookCols = $pdo->prepare("
+                SELECT column_name
+                  FROM information_schema.columns
+                 WHERE table_schema = 'sooma_wellness'
+                   AND table_name = 'bookings'
+            ");
+            $stBookCols->execute();
+            $bookingCols = array_flip($stBookCols->fetchAll(PDO::FETCH_COLUMN));
+
+            // Cek jika bookings.package_id memiliki FK ke packages(package_id) atau user_packages(user_package_id)
+            $packageIdRefTable = null;
+            if (isset($bookingCols['package_id'])) {
+                try {
+                    $stFk = $pdo->prepare("
+                        SELECT ccu.table_name
+                          FROM information_schema.table_constraints tc
+                          JOIN information_schema.key_column_usage kcu
+                            ON tc.constraint_name = kcu.constraint_name
+                           AND tc.table_schema = kcu.table_schema
+                          JOIN information_schema.constraint_column_usage ccu
+                            ON ccu.constraint_name = tc.constraint_name
+                           AND ccu.table_schema = tc.table_schema
+                         WHERE tc.constraint_type = 'FOREIGN KEY'
+                           AND tc.table_schema = 'sooma_wellness'
+                           AND tc.table_name = 'bookings'
+                           AND kcu.column_name = 'package_id'
+                         LIMIT 1
+                    ");
+                    $stFk->execute();
+                    $packageIdRefTable = $stFk->fetchColumn() ?: null;
+                } catch (Throwable $ignore) {
+                }
+            }
+
+            // Aturan 1 & 3: Sinkronisasi kolom user_package_id / package_id di tabel bookings & session
+            $updSet    = [];
+            $updParams = [':bid' => $bookingDbId];
+
+            if (isset($bookingCols['payment_method'])) {
+                $updSet[]                    = 'payment_method = :pm';
+                $updParams[':pm']            = $paymentMethod;
+            }
+
+            if ($paymentMethod !== 'package') {
+                if (isset($bookingCols['user_package_id'])) {
+                    $updSet[] = 'user_package_id = NULL';
+                }
+                if (isset($bookingCols['package_id'])) {
+                    $updSet[] = 'package_id = NULL';
+                }
+                if (isset($bookingCols['customer_package_id'])) {
+                    $updSet[] = 'customer_package_id = NULL';
+                }
+
+                if (isset($_SESSION['booking_selected_package']) && is_array($_SESSION['booking_selected_package'])) {
+                    unset($_SESSION['booking_selected_package'][$bookingDbId]);
+                    if ($sessionBookingId > 0 && $sessionBookingId !== $bookingDbId) {
+                        unset($_SESSION['booking_selected_package'][$sessionBookingId]);
+                    }
+                    if (empty($_SESSION['booking_selected_package'])) {
+                        unset($_SESSION['booking_selected_package']);
+                    }
+                }
+
+                if (isset($_SESSION['booking_draft']) && is_array($_SESSION['booking_draft'])) {
+                    $_SESSION['booking_draft']['payment_method'] = $paymentMethod;
+                    unset(
+                        $_SESSION['booking_draft']['user_package_id'],
+                        $_SESSION['booking_draft']['package_id']
+                    );
+                }
+            } else {
+                if (isset($bookingCols['user_package_id'])) {
+                    $updSet[]               = 'user_package_id = :upid';
+                    $updParams[':upid']     = $validatedUserPackageId;
+                }
+                if (isset($bookingCols['customer_package_id'])) {
+                    $updSet[]               = 'customer_package_id = :cupid';
+                    $updParams[':cupid']    = $validatedUserPackageId;
+                }
+                if (isset($bookingCols['package_id'])) {
+                    $updSet[]               = 'package_id = :pkgid';
+                    $updParams[':pkgid']    = ($packageIdRefTable === 'packages' && $validatedMasterPackageId !== null)
+                        ? $validatedMasterPackageId
+                        : $validatedUserPackageId;
+                }
+
+                if (!isset($_SESSION['booking_selected_package']) || !is_array($_SESSION['booking_selected_package'])) {
+                    $_SESSION['booking_selected_package'] = [];
+                }
+                $_SESSION['booking_selected_package'][$bookingDbId] = $validatedUserPackageId;
+
+                if (isset($_SESSION['booking_draft']) && is_array($_SESSION['booking_draft'])) {
+                    $_SESSION['booking_draft']['payment_method']  = 'package';
+                    $_SESSION['booking_draft']['user_package_id'] = $validatedUserPackageId;
+                    $_SESSION['booking_draft']['package_id']      = $validatedUserPackageId;
+                }
+            }
+
+            if (!empty($updSet)) {
+                $sqlUpdBooking = sprintf(
+                    'UPDATE sooma_wellness.bookings SET %s WHERE booking_id = :bid',
+                    implode(', ', $updSet)
+                );
+                $pdo->prepare($sqlUpdBooking)->execute($updParams);
+            }
+
+            // Simpan / perbarui data voucher untuk dibaca oleh payment.php
             $pdo->exec("
                 CREATE TABLE IF NOT EXISTS sooma_wellness.booking_vouchers (
                     booking_id      INT PRIMARY KEY,
@@ -323,7 +705,7 @@ try {
                 )
             ");
 
-            if ($data['payment_method'] === 'dropin' && $voucherCode !== '') {
+            if ($paymentMethod === 'dropin' && $voucherCode !== '') {
                 $pdo->prepare("
                     INSERT INTO sooma_wellness.booking_vouchers (booking_id, voucher_code, discount_amount, final_total)
                     VALUES (:bid, :code, :disc, :total)

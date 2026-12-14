@@ -33,9 +33,12 @@
   var submitBtn = document.getElementById('pay-submit');
 
   var packageBox = isPackageMode ? (document.querySelector('.pay-package-box') || root) : null;
-  var packageForm = packageBox ? (packageBox.tagName === 'FORM' ? packageBox : packageBox.querySelector('form')) : null;
+  var packageForm = document.getElementById('pay-package-form')
+    || (packageBox ? (packageBox.tagName === 'FORM' ? packageBox : packageBox.querySelector('form')) : null);
   var packageSelect = packageBox ? packageBox.querySelector('select[name*="package"], select') : null;
-  var packageRadios = packageBox ? Array.prototype.slice.call(packageBox.querySelectorAll('input[type="radio"]')) : [];
+  var packageRadios = packageBox
+    ? Array.prototype.slice.call(packageBox.querySelectorAll('input[name="user_package_id"], input[type="radio"]'))
+    : [];
   var packageCards = packageBox ? Array.prototype.slice.call(packageBox.querySelectorAll('[data-package-id]')) : [];
   var packageSubmitBtn = packageBox
     ? (packageBox.querySelector('[data-package-submit], button[type="submit"], .js-pay-package, #pay-package-btn') || packageBox.querySelector('button[type="button"], button'))
@@ -78,7 +81,14 @@
     if (!packageBox) return;
     packageBox.querySelectorAll('button, select, input').forEach(function (el) {
       if (el === fileInput || el === submitBtn || el === removeBtn || el.id === 'pay-copy-account') return;
-      el.disabled = disabled;
+      if (disabled) {
+        el.disabled = true;
+      } else if (el.type === 'radio') {
+        var wrap = el.closest('.pay-pkg-option');
+        el.disabled = wrap ? wrap.classList.contains('is-disabled') : false;
+      } else {
+        el.disabled = false;
+      }
     });
     packageCards.forEach(function (card) {
       card.setAttribute('aria-disabled', disabled ? 'true' : 'false');
@@ -307,6 +317,7 @@
     if (e) e.preventDefault();
 
     var fd = packageForm ? new FormData(packageForm) : new FormData();
+    fd.set('action', 'confirm_package');
     fd.set('payment_method', 'package');
     if (pkgVal) {
       fd.set('user_package_id', pkgVal);

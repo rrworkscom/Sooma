@@ -593,13 +593,20 @@ $initSubtotal            = $initUnitPrice * $initAttendeeCount;
 $initTotal               = $selectedPayMethod === 'package' ? 0 : $initSubtotal;
 $compatiblePackagesCount = 0;
 $earliestCompatiblePkgId = '';
+$firstCompatPkgId        = '';
 foreach ($packages as $pkg) {
     if (rp_is_package_compatible($pkg, (string) $activeClass['category'], (string) $activeClass['class_name'], $initAttendeeCount)) {
         $compatiblePackagesCount++;
-        if ($earliestCompatiblePkgId === '') {
+        if ($firstCompatPkgId === '') {
+            $firstCompatPkgId = (string) $pkg['id'];
+        }
+        if ($earliestCompatiblePkgId === '' && (int) ($pkg['remaining'] ?? 0) >= $initAttendeeCount) {
             $earliestCompatiblePkgId = (string) $pkg['id'];
         }
     }
+}
+if ($earliestCompatiblePkgId === '') {
+    $earliestCompatiblePkgId = $firstCompatPkgId;
 }
 $hasMultipleCompatiblePackages = $compatiblePackagesCount > 1;
 
@@ -939,8 +946,8 @@ require __DIR__ . '/../includes/header.php';
                             <h3 class="bd-packages__title" id="rp-packages-title">
                                 <?= $initAttendeeCount > 1 ? 'My Group Packages' : 'My Private Packages' ?>
                             </h3>
-                            <button type="button" class="bd-packages__clear" id="rp-clear-package" <?= ($isRenewMode || $selectedPkgId <= 0) ? 'hidden' : '' ?>>
-                                <?= $hasMultipleCompatiblePackages ? 'Use Earliest (Default)' : 'Use Default Package' ?>
+                            <button type="button" class="bd-packages__clear" id="rp-clear-package" <?= ($isRenewMode || !$hasMultipleCompatiblePackages || $selectedPkgId <= 0) ? 'hidden' : '' ?>>
+                                Use Earliest Package
                             </button>
                         </div>
 
@@ -948,17 +955,22 @@ require __DIR__ . '/../includes/header.php';
                             <?php if ($hasMultipleCompatiblePackages): ?>
                                 Select the package you want to use, or leave unselected to automatically use your earliest purchased package.
                             <?php else: ?>
-                                Select the package you want or leave unselected to automatically use your package.
+                                Your compatible package is selected automatically.
                             <?php endif; ?>
                         </p>
 
-                        <?php foreach ($packages as $pkg):
+                        <?php
+                        $isPackageMethod = ($selectedPayMethod === 'package');
+                        foreach ($packages as $pkg):
                             $pkgIdStr   = (string) ($pkg['id'] ?? '');
                             $pkgProgKey = rp_package_program_key($pkg);
                             $pkgTypeKey = rp_package_type_key($pkg);
                             $isCompat   = rp_is_package_compatible($pkg, (string) $activeClass['category'], (string) $activeClass['class_name'], $initAttendeeCount);
                             $isEarliest = $hasMultipleCompatiblePackages && $isCompat && ($pkgIdStr === $earliestCompatiblePkgId);
-                            $isChecked  = ($selectedPkgId > 0 && (int) $pkg['id'] === $selectedPkgId);
+                            $isChecked  = $isPackageMethod && $isCompat && (
+                                ($selectedPkgId > 0 && (int) $pkg['id'] === $selectedPkgId)
+                                || ($selectedPkgId <= 0 && (!$isRenewMode || !$hasMultipleCompatiblePackages) && $pkgIdStr === $earliestCompatiblePkgId)
+                            );
                             $boughtStr  = rp_format_short_date($pkg['purchased_at'] ?? null);
                             $expStr     = rp_format_short_date($pkg['expired_at'] ?? null);
                         ?>

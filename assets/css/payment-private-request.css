@@ -408,21 +408,6 @@
   color: var(--pay-ink);
 }
 
-.pay-pkg-selector__clear {
-  background: transparent;
-  border: 1px solid var(--pay-sage-dark);
-  border-radius: 999px;
-  padding: 3px 10px;
-  font: 500 11px var(--pay-font);
-  color: var(--pay-ink);
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-
-.pay-pkg-selector__clear:hover {
-  background: rgba(163, 178, 161, 0.18);
-}
-
 .pay-pkg-option {
   position: relative;
   display: block;

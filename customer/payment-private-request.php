@@ -212,10 +212,16 @@ function ppr_is_package_compatible(
         return false;
     }
 
-    $pkgType    = ppr_package_type_key($pkg);
-    $targetType = $attendeeCount > 1 ? 'private_group' : 'private';
+    $pkgType = ppr_package_type_key($pkg);
+    if ($pkgType === 'all') {
+        return true;
+    }
 
-    return $pkgType === 'all' || $pkgType === $targetType;
+    if ($attendeeCount > 1) {
+        return in_array($pkgType, ['private_group', 'group'], true);
+    }
+
+    return $pkgType === 'private';
 }
 
 function ppr_is_private_booking(array $booking): bool
@@ -878,11 +884,6 @@ require __DIR__ . '/../includes/header.php';
                             <div class="pay-pkg-selector" id="pay-pkg-selector" data-single="<?= count($compatiblePayPackages) <= 1 ? '1' : '0' ?>">
                                 <div class="pay-pkg-selector__head">
                                     <span class="pay-pkg-selector__title">Select Package</span>
-                                    <?php if ($selectablePackageCnt > 1): ?>
-                                        <button type="button" class="pay-pkg-selector__clear" id="pay-pkg-clear" <?= $preselectedUpId > 0 ? '' : 'hidden' ?>>
-                                            Use Earliest (Default)
-                                        </button>
-                                    <?php endif; ?>
                                 </div>
 
                                 <?php if (!empty($compatiblePayPackages)): ?>
@@ -892,7 +893,7 @@ require __DIR__ . '/../includes/header.php';
                                         $hasEnough  = !empty($up['has_enough']);
                                         $canPick    = $isCompat && $hasEnough;
                                         $isEarliest = ($upId === $earliestPayPackageId && $canPick);
-                                        $isChecked  = ($canPick && ($upId === $preselectedUpId || ($selectablePackageCnt === 1 && $preselectedUpId === 0)));
+                                        $isChecked  = ($canPick && ($upId === $preselectedUpId || ($preselectedUpId === 0 && $isEarliest)));
                                     ?>
                                         <label class="pay-pkg-option<?= !$canPick ? ' is-disabled' : '' ?>">
                                             <input type="radio"

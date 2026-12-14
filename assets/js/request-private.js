@@ -285,6 +285,8 @@
     }
 
     function resolveEffectivePackageRadio() {
+        if (getSelectedPaymentMethod() !== 'package') return null;
+
         var selector = isRenewMode ? 'input[name="package_id"]' : 'input[name="package_id"]:not(:disabled)';
         var radios = Array.prototype.slice.call(form.querySelectorAll(selector));
         if (!radios.length) return null;
@@ -304,6 +306,9 @@
     }
 
     function getSelectedPackageId() {
+        if (getSelectedPaymentMethod() !== 'package') {
+            return '';
+        }
         if (packageSelect && packageSelect.value) {
             return packageSelect.value;
         }
@@ -319,6 +324,7 @@
         var isGroupTier = qty > 1;
         var typeDisplayLabel = isGroupTier ? 'Group' : 'Private';
         var fullTargetLabel = (typeDisplayLabel + ' ' + catLabel).trim();
+        var isPkg = getSelectedPaymentMethod() === 'package';
 
         if (packagesTitle) {
             packagesTitle.textContent = isGroupTier ? 'My Group Packages' : 'My Private Packages';
@@ -328,6 +334,33 @@
         var emptyBox = document.getElementById('rp-packages-empty');
         var emptyTitle = document.getElementById('rp-packages-empty-title');
         var emptyDesc = document.getElementById('rp-packages-empty-desc');
+
+        if (packagesBox) {
+            packagesBox.hidden = !isPkg;
+        }
+
+        // Hanya auto-select & pilih package ketika customer memilih method pay = package
+        if (!isPkg) {
+            if (!isRenewMode) {
+                radios.forEach(function (r) {
+                    r.checked = false;
+                    var wrap = r.closest('.bd-package');
+                    if (wrap) {
+                        wrap.classList.remove('is-auto-default');
+                    }
+                });
+            }
+            if (clearPkgBtn) {
+                clearPkgBtn.hidden = true;
+            }
+            if (pkgError) {
+                pkgError.textContent = '';
+            }
+            return {
+                ok: true,
+                message: ''
+            };
+        }
 
         var checkedRadio = null;
         var compatibleRadios = [];
@@ -384,11 +417,20 @@
             }
         }
 
+        // Auto-select package pertama yang kompatibel jika belum ada yang dipilih
+        if (!checkedRadio && hasCompatible && !isRenewMode) {
+            var autoTarget = firstEnoughCompat || firstCompat;
+            if (autoTarget) {
+                autoTarget.checked = true;
+                checkedRadio = autoTarget;
+            }
+        }
+
         if (packagesHint) {
             packagesHint.hidden = !hasCompatible;
             packagesHint.textContent = hasMultipleSamePackages
-                ? 'Select the package you want to use, or leave unselected to automatically use your earliest purchased package.'
-                : 'Select the package you want or leave unselected to automatically use your package.';
+                ? 'Select the package you want to use (defaults to your earliest purchased package).'
+                : 'Your compatible package is selected automatically.';
         }
 
         if (emptyBox) {
@@ -404,30 +446,20 @@
         }
 
         var effectiveRadio = checkedRadio || firstEnoughCompat || firstCompat;
-        if (!checkedRadio && effectiveRadio) {
-            var defWrap = effectiveRadio.closest('.bd-package');
-            if (defWrap) defWrap.classList.add('is-auto-default');
-        }
+        var earliestRadio = firstEnoughCompat || firstCompat;
 
         if (clearPkgBtn) {
-            clearPkgBtn.textContent = hasMultipleSamePackages ? 'Use Earliest (Default)' : 'Use Default Package';
-            clearPkgBtn.hidden = isRenewMode || !checkedRadio;
-        }
-
-        var isPkg = getSelectedPaymentMethod() === 'package';
-        if (packagesBox) {
-            packagesBox.hidden = !isPkg;
+            clearPkgBtn.textContent = 'Use Earliest Package';
+            clearPkgBtn.hidden = isRenewMode || !hasMultipleSamePackages || !checkedRadio || checkedRadio === earliestRadio;
         }
 
         var errorMsg = '';
-        if (isPkg) {
-            if (!hasCompatible || !effectiveRadio) {
-                errorMsg = 'No compatible active package available for ' + fullTargetLabel + '.';
-            } else {
-                var remSessions = parseInt(effectiveRadio.dataset.remaining, 10) || 0;
-                if (remSessions < qty) {
-                    errorMsg = 'Your package does not have enough remaining sessions (' + remSessions + ' left, need ' + qty + ').';
-                }
+        if (!hasCompatible || !effectiveRadio) {
+            errorMsg = 'No compatible active package available for ' + fullTargetLabel + '.';
+        } else {
+            var remSessions = parseInt(effectiveRadio.dataset.remaining, 10) || 0;
+            if (remSessions < qty) {
+                errorMsg = 'Your package does not have enough remaining sessions (' + remSessions + ' left, need ' + qty + ').';
             }
         }
 
@@ -835,8 +867,14 @@
         payload.set('coach', coachSelect.value || '');
         payload.set('attendee_count', String(qty));
         payload.set('payment_method', paymentMethod);
-        payload.set('package_id', (paymentMethod === 'package' && selectedPkgId) ? selectedPkgId : '');
-        payload.set('user_package_id', (paymentMethod === 'package' && selectedPkgId) ? selectedPkgId : '');
+
+        if (paymentMethod === 'package' && selectedPkgId) {
+            payload.set('package_id', selectedPkgId);
+            payload.set('user_package_id', selectedPkgId);
+        } else {
+            payload.delete('package_id');
+            payload.delete('user_package_id');
+        }
 
         cards.forEach(function (c, i) {
             var nInput = c.querySelector('[data-attendee-name]');

@@ -256,6 +256,103 @@ function sprValidateCoachAndAvailability(
     ];
 }
 
+function sprValidateSelectedUserPackage(
+    PDO $pdo,
+    int $userPackageId,
+    int $customerId,
+    string $targetCategory,
+    string $targetClassName,
+    string $targetClassType,
+    int $attendeeCount
+): array {
+    $stPkg = $pdo->prepare("
+        select up.user_package_id,
+               up.package_id,
+               up.remaining_sessions as rem,
+               coalesce(pkg.package_name, 'Class Package') as name,
+               coalesce(
+                   nullif(trim(to_jsonb(pkg)->>'variant_label'), ''),
+                   coalesce(pkg.total_sessions, 1)::text || ' Sessions'
+               ) as type,
+               coalesce(
+                   nullif(trim(to_jsonb(pkg)->>'class_type'), ''),
+                   nullif(trim(to_jsonb(pkg)->>'package_type'), ''),
+                   ''
+               ) as pkg_class_type,
+               coalesce(mc.class_name, 'All Classes') as category
+          from sooma_wellness.user_packages up
+          join sooma_wellness.packages pkg on pkg.package_id = up.package_id
+          left join sooma_wellness.master_classes mc on mc.class_id = pkg.class_id
+         where up.user_package_id = :upid
+           and up.customer_id = :cid
+           and lower(coalesce(nullif(trim(to_jsonb(up)->>'status'), ''), 'active')) = 'active'
+           and (up.expired_at is null or up.expired_at > clock_timestamp())
+         limit 1
+    ");
+    $stPkg->execute([
+        ':upid' => $userPackageId,
+        ':cid'  => $customerId,
+    ]);
+    $pkgRow = $stPkg->fetch(PDO::FETCH_ASSOC);
+
+    if (!$pkgRow) {
+        return [
+            'ok'      => false,
+            'status'  => 404,
+            'message' => 'Selected active package was not found on your account or has expired.',
+        ];
+    }
+
+    if (!sprIsPackageCompatible($pkgRow, $targetCategory, $targetClassName, $attendeeCount)) {
+        return [
+            'ok'      => false,
+            'status'  => 422,
+            'message' => 'Selected package is not applicable for ' . $targetClassType . ' ' . $targetCategory . '.',
+        ];
+    }
+
+    if ((int) $pkgRow['rem'] < $attendeeCount) {
+        return [
+            'ok'      => false,
+            'status'  => 422,
+            'message' => 'Your package does not have enough remaining sessions (' . $attendeeCount . ' required).',
+        ];
+    }
+
+    return [
+        'ok'  => true,
+        'row' => $pkgRow,
+    ];
+}
+
+function sprSyncSelectedPackageSession(int $requestId, ?int $bookingId, string $paymentMethod, int $userPackageId): void
+{
+    if ($paymentMethod === 'package' && $userPackageId > 0) {
+        if (!isset($_SESSION['booking_selected_package']) || !is_array($_SESSION['booking_selected_package'])) {
+            $_SESSION['booking_selected_package'] = [];
+        }
+        if ($requestId > 0) {
+            $_SESSION['booking_selected_package'][$requestId] = $userPackageId;
+        }
+        if ($bookingId !== null && $bookingId > 0) {
+            $_SESSION['booking_selected_package'][$bookingId] = $userPackageId;
+        }
+        return;
+    }
+
+    if (isset($_SESSION['booking_selected_package']) && is_array($_SESSION['booking_selected_package'])) {
+        if ($requestId > 0) {
+            unset($_SESSION['booking_selected_package'][$requestId]);
+        }
+        if ($bookingId !== null && $bookingId > 0) {
+            unset($_SESSION['booking_selected_package'][$bookingId]);
+        }
+        if (empty($_SESSION['booking_selected_package'])) {
+            unset($_SESSION['booking_selected_package']);
+        }
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendJsonResponse(405, ['success' => false, 'message' => 'Method not allowed.']);
 }
@@ -293,11 +390,17 @@ $time          = trim((string) ($_POST['time'] ?? $_POST['start_time'] ?? ''));
 $coach         = trim((string) ($_POST['coach'] ?? $_POST['preferred_coach'] ?? ''));
 $specialNotes  = trim((string) ($_POST['special_notes'] ?? $_POST['notes'] ?? $_POST['session_notes'] ?? ''));
 $paymentMethod = strtolower(trim((string) ($_POST['payment_method'] ?? 'dropin')));
-$packageId     = (int) ($_POST['user_package_id'] ?? $_POST['package_id'] ?? 0);
 
 if (!in_array($paymentMethod, ['dropin', 'package'], true)) {
     $paymentMethod = 'dropin';
 }
+
+// Aturan 1 & 2: Ambil user_package_id (atau package_id) hanya jika payment_method === 'package'
+$rawUserPkgStr = trim((string) ($_POST['user_package_id'] ?? ''));
+if ($rawUserPkgStr === '' || (int) $rawUserPkgStr <= 0) {
+    $rawUserPkgStr = trim((string) ($_POST['package_id'] ?? ''));
+}
+$packageId = ($paymentMethod === 'package') ? max(0, (int) $rawUserPkgStr) : 0;
 
 if ($renewRequestId > 0) {
     if ($date === '' || $time === '') {
@@ -485,8 +588,25 @@ try {
         $resolvedClassType = $qty > 1 ? 'Private Group' : 'Private';
         $resolvedLevel     = trim((string) ($exMeta['level'] ?? 'Beginner')) ?: 'Beginner';
         $lockedCoach       = trim((string) ($exMeta['preferred_coach'] ?? 'Any Available Coach'));
-        $lockedPayMethod   = strtolower(trim((string) ($exMeta['payment_method'] ?? 'dropin')));
-        $lockedPkgId       = (int) ($exMeta['user_package_id'] ?? $exMeta['package_id'] ?? $exMeta['customer_package_id'] ?? 0);
+        $existingBookingId = isset($exMeta['booking_id']) && (int) $exMeta['booking_id'] > 0
+            ? (int) $exMeta['booking_id']
+            : null;
+
+        $postedPayMethod   = strtolower(trim((string) ($_POST['payment_method'] ?? '')));
+        $lockedPayMethod   = in_array($postedPayMethod, ['dropin', 'package'], true)
+            ? $postedPayMethod
+            : strtolower(trim((string) ($exMeta['payment_method'] ?? 'dropin')));
+        if (!in_array($lockedPayMethod, ['dropin', 'package'], true)) {
+            $lockedPayMethod = 'dropin';
+        }
+
+        if ($lockedPayMethod !== 'package') {
+            $lockedPkgId = 0;
+        } else {
+            $lockedPkgId = $packageId > 0
+                ? $packageId
+                : (int) ($exMeta['user_package_id'] ?? $exMeta['package_id'] ?? $exMeta['customer_package_id'] ?? 0);
+        }
 
         $targetProgram = sprNormalizeProgram($resolvedCategory);
         if (!in_array($targetProgram, ['reformer_pilates', 'regular_yoga'], true)) {
@@ -510,24 +630,30 @@ try {
             ]);
         }
 
-        if ($lockedPayMethod === 'package' && $lockedPkgId > 0) {
-            $stPkg = $pdo->prepare("
-                select up.remaining_sessions as rem
-                  from sooma_wellness.user_packages up
-                 where up.user_package_id = :upid
-                   and up.customer_id = :cid
-                   and coalesce(nullif(trim(to_jsonb(up)->>'status'), ''), 'active') = 'active'
-                   and (up.expired_at is null or up.expired_at > clock_timestamp())
-                 limit 1
-            ");
-            $stPkg->execute([':upid' => $lockedPkgId, ':cid' => $customerId]);
-            $remSessions = $stPkg->fetchColumn();
-
-            if ($remSessions === false || (int) $remSessions < $qty) {
+        if ($lockedPayMethod === 'package') {
+            if ($lockedPkgId <= 0) {
                 $pdo->rollBack();
                 sendJsonResponse(422, [
                     'success' => false,
-                    'message' => 'Your selected package is no longer active or does not have enough remaining sessions.',
+                    'message' => 'Please select an active package before renewing.',
+                ]);
+            }
+
+            $pkgCheck = sprValidateSelectedUserPackage(
+                $pdo,
+                $lockedPkgId,
+                $customerId,
+                $resolvedCategory,
+                $resolvedClassName,
+                $resolvedClassType,
+                $qty
+            );
+
+            if (!$pkgCheck['ok']) {
+                $pdo->rollBack();
+                sendJsonResponse((int) ($pkgCheck['status'] ?? 422), [
+                    'success' => false,
+                    'message' => (string) $pkgCheck['message'],
                 ]);
             }
         }
@@ -537,6 +663,31 @@ try {
             'preferred_time = cast(:preferred_time as time)',
             "status = 'pending'",
         ];
+        $updParams = [
+            ':preferred_date' => $startDt->format('Y-m-d'),
+            ':preferred_time' => $startDt->format('H:i:s'),
+            ':rid'            => $renewRequestId,
+            ':cid'            => $customerId,
+        ];
+
+        $savedPkgOrNull = ($lockedPayMethod === 'package' && $lockedPkgId > 0) ? $lockedPkgId : null;
+
+        if (isset($availableCols['payment_method'])) {
+            $updParts[]                  = 'payment_method = :payment_method';
+            $updParams[':payment_method'] = $lockedPayMethod;
+        }
+        if (isset($availableCols['user_package_id'])) {
+            $updParts[]                   = 'user_package_id = :user_package_id';
+            $updParams[':user_package_id'] = $savedPkgOrNull;
+        }
+        if (isset($availableCols['package_id'])) {
+            $updParts[]              = 'package_id = :package_id';
+            $updParams[':package_id'] = $savedPkgOrNull;
+        }
+        if (isset($availableCols['customer_package_id'])) {
+            $updParts[]                       = 'customer_package_id = :customer_package_id';
+            $updParams[':customer_package_id'] = $savedPkgOrNull;
+        }
         if (isset($availableCols['admin_note'])) {
             $updParts[] = 'admin_note = null';
         }
@@ -554,14 +705,11 @@ try {
             'update sooma_wellness.request_classes set %s where request_id = :rid and customer_id = :cid',
             implode(', ', $updParts)
         ));
-        $stUpd->execute([
-            ':preferred_date' => $startDt->format('Y-m-d'),
-            ':preferred_time' => $startDt->format('H:i:s'),
-            ':rid'            => $renewRequestId,
-            ':cid'            => $customerId,
-        ]);
+        $stUpd->execute($updParams);
 
         $pdo->commit();
+
+        sprSyncSelectedPackageSession($renewRequestId, $existingBookingId, $lockedPayMethod, $lockedPkgId);
 
         $requestCode  = sprintf('REQ-%04d', $renewRequestId);
         $defaultImage = stripos($resolvedCategory . ' ' . $resolvedClassName, 'yoga') !== false
@@ -585,8 +733,8 @@ try {
             'coach'           => (string) $coachValidation['coach_label'],
             'level'           => $resolvedLevel,
             'payment_method'  => $lockedPayMethod,
-            'user_package_id' => $lockedPkgId > 0 ? $lockedPkgId : null,
-            'package_id'      => $lockedPkgId > 0 ? $lockedPkgId : null,
+            'user_package_id' => $savedPkgOrNull,
+            'package_id'      => $savedPkgOrNull,
             'people_text'     => $qty . ($qty === 1 ? ' Person' : ' People'),
             'participants'    => implode(', ', array_map(static fn(array $a): string => (string) ($a['name'] ?? '-'), $savedAttList)),
             'lead_phone'      => (string) ($savedAttList[0]['phone'] ?? '-'),
@@ -602,8 +750,8 @@ try {
             'class_type'      => $resolvedClassType,
             'level'           => $resolvedLevel,
             'payment_method'  => $lockedPayMethod,
-            'user_package_id' => $lockedPkgId > 0 ? $lockedPkgId : null,
-            'package_id'      => $lockedPkgId > 0 ? $lockedPkgId : null,
+            'user_package_id' => $savedPkgOrNull,
+            'package_id'      => $savedPkgOrNull,
         ]);
     }
 
@@ -697,66 +845,32 @@ try {
         ]);
     }
 
-    // Validasi paket aktif di sooma_wellness.user_packages
-    if ($paymentMethod === 'package' && $packageId > 0) {
-        $stPkg = $pdo->prepare("
-            select up.user_package_id,
-                   up.remaining_sessions as rem,
-                   coalesce(pkg.package_name, 'Class Package') as name,
-                   coalesce(
-                       nullif(trim(to_jsonb(pkg)->>'variant_label'), ''),
-                       coalesce(pkg.total_sessions, 1)::text || ' Sessions'
-                   ) as type,
-                   coalesce(
-                       nullif(trim(to_jsonb(pkg)->>'class_type'), ''),
-                       nullif(trim(to_jsonb(pkg)->>'package_type'), ''),
-                       ''
-                   ) as pkg_class_type,
-                   coalesce(mc.class_name, 'All Classes') as category
-              from sooma_wellness.user_packages up
-              join sooma_wellness.packages pkg on pkg.package_id = up.package_id
-              left join sooma_wellness.master_classes mc on mc.class_id = pkg.class_id
-             where up.user_package_id = :upid
-               and up.customer_id = :cid
-               and coalesce(nullif(trim(to_jsonb(up)->>'status'), ''), 'active') = 'active'
-               and (up.expired_at is null or up.expired_at > clock_timestamp())
-             limit 1
-        ");
-        $stPkg->execute([
-            ':upid' => $packageId,
-            ':cid'  => $customerId,
-        ]);
-        $pkgRow = $stPkg->fetch(PDO::FETCH_ASSOC);
+    // Aturan 2: Validasi paket aktif di sooma_wellness.user_packages
+    if ($paymentMethod === 'package') {
+        $pkgCheck = sprValidateSelectedUserPackage(
+            $pdo,
+            $packageId,
+            $customerId,
+            $resolvedCategory,
+            $resolvedClassName,
+            $resolvedClassType,
+            $qty
+        );
 
-        if (!$pkgRow) {
+        if (!$pkgCheck['ok']) {
             $pdo->rollBack();
-            sendJsonResponse(404, [
+            sendJsonResponse((int) ($pkgCheck['status'] ?? 422), [
                 'success' => false,
-                'message' => 'Selected active package was not found on your account.',
-            ]);
-        }
-
-        if (!sprIsPackageCompatible($pkgRow, $resolvedCategory, $resolvedClassName, $qty)) {
-            $pdo->rollBack();
-            sendJsonResponse(422, [
-                'success' => false,
-                'message' => 'Selected package is not applicable for ' . $resolvedClassType . ' ' . $resolvedCategory . '.',
-            ]);
-        }
-
-        if ((int) $pkgRow['rem'] < $qty) {
-            $pdo->rollBack();
-            sendJsonResponse(422, [
-                'success' => false,
-                'message' => 'Your package does not have enough remaining sessions (' . $qty . ' required).',
+                'message' => (string) $pkgCheck['message'],
             ]);
         }
     }
 
-    $medicalNotes  = !empty($medicalSummaryParts) ? implode('; ', $medicalSummaryParts) : null;
-    $coachText     = (string) $coachValidation['coach_label'];
-    $instructorId  = $coachValidation['instructor_id'];
-    $resolvedLevel = $level;
+    $medicalNotes   = !empty($medicalSummaryParts) ? implode('; ', $medicalSummaryParts) : null;
+    $coachText      = (string) $coachValidation['coach_label'];
+    $instructorId   = $coachValidation['instructor_id'];
+    $resolvedLevel  = $level;
+    $savedPkgOrNull = ($paymentMethod === 'package' && $packageId > 0) ? $packageId : null;
 
     $columns = ['customer_id', 'class_id', 'preferred_date', 'preferred_time', 'medical_notes', 'status'];
     $holders = [':customer_id', ':class_id', 'cast(:preferred_date as date)', 'cast(:preferred_time as time)', ':medical_notes', ':status'];
@@ -812,17 +926,17 @@ try {
     if (isset($availableCols['user_package_id'])) {
         $columns[] = 'user_package_id';
         $holders[] = ':user_package_id';
-        $params[':user_package_id'] = ($paymentMethod === 'package' && $packageId > 0) ? $packageId : null;
+        $params[':user_package_id'] = $savedPkgOrNull;
     }
     if (isset($availableCols['package_id'])) {
         $columns[] = 'package_id';
         $holders[] = ':package_id';
-        $params[':package_id'] = ($paymentMethod === 'package' && $packageId > 0) ? $packageId : null;
+        $params[':package_id'] = $savedPkgOrNull;
     }
     if (isset($availableCols['customer_package_id'])) {
         $columns[] = 'customer_package_id';
         $holders[] = ':customer_package_id';
-        $params[':customer_package_id'] = ($paymentMethod === 'package' && $packageId > 0) ? $packageId : null;
+        $params[':customer_package_id'] = $savedPkgOrNull;
     }
 
     $sql = sprintf(
@@ -837,6 +951,9 @@ try {
     $requestCode = sprintf('REQ-%04d', $requestId);
 
     $pdo->commit();
+
+    // Aturan 1 & 3: Sinkronisasi $_SESSION['booking_selected_package']
+    sprSyncSelectedPackageSession($requestId, null, $paymentMethod, $packageId);
 
     $defaultImage = stripos($resolvedCategory . ' ' . $resolvedClassName, 'yoga') !== false
         ? '../assets/images/class-yoga.jpg'
@@ -854,8 +971,8 @@ try {
         'coach'           => $coachText,
         'level'           => $resolvedLevel,
         'payment_method'  => $paymentMethod,
-        'user_package_id' => ($paymentMethod === 'package' && $packageId > 0) ? $packageId : null,
-        'package_id'      => ($paymentMethod === 'package' && $packageId > 0) ? $packageId : null,
+        'user_package_id' => $savedPkgOrNull,
+        'package_id'      => $savedPkgOrNull,
         'people_text'     => $qty . ($qty === 1 ? ' Person' : ' People'),
         'participants'    => implode(', ', array_map(static fn(array $a): string => $a['name'], $attendees)),
         'lead_phone'      => $attendees[0]['phone'] ?? '-',
@@ -871,8 +988,8 @@ try {
         'class_type'      => $resolvedClassType,
         'level'           => $resolvedLevel,
         'payment_method'  => $paymentMethod,
-        'user_package_id' => ($paymentMethod === 'package' && $packageId > 0) ? $packageId : null,
-        'package_id'      => ($paymentMethod === 'package' && $packageId > 0) ? $packageId : null,
+        'user_package_id' => $savedPkgOrNull,
+        'package_id'      => $savedPkgOrNull,
     ]);
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) {
