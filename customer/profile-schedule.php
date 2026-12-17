@@ -159,7 +159,7 @@ $tabs = [
     'history'  => 'History',
 ];
 
-$per_page = 2;
+$per_page = 5;
 
 function e(?string $value): string
 {
@@ -395,7 +395,6 @@ $rescheduledSuccess = isset($_GET['rescheduled']) && $_GET['rescheduled'] === '1
         </div>
     </main>
 
-    <!-- Modal Show Detail (Rescheduled Booking) -->
     <div class="schedule-modal" id="scheduleDetailModal" role="dialog" aria-modal="true" aria-labelledby="scheduleModalTitle" hidden>
         <div class="schedule-modal__backdrop" data-close-modal></div>
         <div class="schedule-modal__dialog">
