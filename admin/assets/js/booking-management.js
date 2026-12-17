@@ -52,41 +52,77 @@
         return '../uploads/receipts/' + encodeURIComponent(val);
     }
 
-    function isPrivateAccepted(b) {
+    function isPrivateWaitingAction(id, b) {
         if (!b) return false;
-        var idStr = String(b.id || '');
-        var isPrivateReq = Boolean(b.is_private_request) || idStr.indexOf('req-') === 0;
-        var reqStatus = String(b.private_status || b.booking_status || b.request_status || b.approval_status || '').trim().toLowerCase();
+        var resolvedId = String(id || b.id || '');
+        var uiStatus = String(b.status || '').trim().toLowerCase();
+        var isPrivateReq = Boolean(b.is_private_request) || /^req-/i.test(resolvedId);
+        var rawType = String(b.class_type || b.type_class || b.type || '').trim();
+        var isPrivateClass = rawType.toLowerCase() === 'private';
 
         if (
-            reqStatus === 'accepted' ||
-            reqStatus === 'approved' ||
-            reqStatus === 'confirmed' ||
-            reqStatus === 'completed' ||
-            reqStatus === 'waiting_payment' ||
-            reqStatus === 'waiting_verification'
+            uiStatus === 'confirmed' ||
+            uiStatus === 'rejected' ||
+            uiStatus === 'cancelled' ||
+            uiStatus === 'canceled' ||
+            uiStatus === 'expired' ||
+            uiStatus === 'completed'
         ) {
-            return true;
+            return false;
         }
-        if (b.is_accepted || b.private_accepted) {
-            return true;
+
+        var reqStatus = '';
+        var statusKeys = ['private_status', 'booking_status', 'request_status', 'approval_status'];
+        for (var i = 0; i < statusKeys.length; i++) {
+            var val = String(b[statusKeys[i]] || '').trim().toLowerCase();
+            if (val !== '') {
+                reqStatus = val;
+                break;
+            }
         }
-        if (!isPrivateReq && idStr !== '') {
-            return true;
+
+        if (isPrivateReq) {
+            if (
+                reqStatus === 'accepted' ||
+                reqStatus === 'approved' ||
+                reqStatus === 'confirmed' ||
+                reqStatus === 'completed' ||
+                reqStatus === 'rejected' ||
+                reqStatus === 'cancelled' ||
+                reqStatus === 'canceled' ||
+                reqStatus === 'expired' ||
+                reqStatus === 'waiting_payment' ||
+                reqStatus === 'waiting_verification'
+            ) {
+                return false;
+            }
+            if (b.is_accepted || b.private_accepted || b.is_rejected) {
+                return false;
+            }
+            return uiStatus === 'pending' || uiStatus === 'check' || uiStatus === '';
         }
-        return String(b.status || '').trim().toLowerCase() === 'confirmed';
+
+        if (isPrivateClass) {
+            return uiStatus === 'check' || reqStatus === 'waiting_verification';
+        }
+
+        return false;
     }
 
-    function renderClassTypeCell(b) {
+    function renderClassTypeCell(b, id) {
         var rawType = String((b && (b.class_type || b.type_class || b.type)) || 'Regular').trim() || 'Regular';
         if (rawType.toLowerCase() === 'private') {
-            if (isPrivateAccepted(b)) {
-                return '<span class="class-type-text" title="Private class (Accepted)">Private</span>';
+            if (isPrivateWaitingAction(id, b)) {
+                return '<span class="class-type-text class-type-text--pending" title="Private class (Waiting for admin verification)">' +
+                    '<span>Private</span>' +
+                    '<i class="ph-bold ph-clock-countdown class-type-text__icon" aria-hidden="true"></i>' +
+                    '</span>';
             }
-            return '<span class="class-type-text class-type-text--pending" title="Private class (Waiting for approval)">' +
-                '<span>Private</span>' +
-                '<i class="ph-bold ph-clock-countdown class-type-text__icon" aria-hidden="true"></i>' +
-                '</span>';
+            var statusKey = String((b && b.status) || '').trim().toLowerCase();
+            var title = statusKey === 'rejected'
+                ? 'Private class (Rejected)'
+                : (statusKey === 'pending' ? 'Private class (Waiting for payment)' : 'Private class (Accepted)');
+            return '<span class="class-type-text" title="' + escapeHtml(title) + '">Private</span>';
         }
         return escapeHtml(rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase());
     }
@@ -107,28 +143,18 @@
         return parseInt(p[2], 10) + ' ' + MONTHS_ID[parseInt(p[1], 10) - 1] + ' ' + p[0];
     }
 
-    function isReqPrivateItem(id, map) {
-        var key = String(id || '');
-        if (/^req-/i.test(key)) return true;
-        var item = map && map[key];
-        return Boolean(item && item.is_private_request);
-    }
-
     function extractNumericId(id) {
         var match = String(id || '').match(/(\d+)/);
         return match ? parseInt(match[1], 10) : NaN;
     }
 
     function compareBookingIds(a, b, map) {
-        var aIsReq = isReqPrivateItem(a, map);
-        var bIsReq = isReqPrivateItem(b, map);
+        var aWaiting = isPrivateWaitingAction(a, map && map[a]);
+        var bWaiting = isPrivateWaitingAction(b, map && map[b]);
 
-        // 1. Khusus req private (#REQ-...) selalu paling atas
-        if (aIsReq && !bIsReq) return -1;
-        if (!aIsReq && bIsReq) return 1;
+        if (aWaiting && !bWaiting) return -1;
+        if (!aWaiting && bWaiting) return 1;
 
-        // 2. Booking/request terbaru (ID terbesar) berada di paling atas;
-        //    Payment Receipt mengikuti urutan booking tanpa diprioritaskan ke atas.
         var numA = extractNumericId(a);
         var numB = extractNumericId(b);
         if (!isNaN(numA) && !isNaN(numB) && numA !== numB) {
@@ -677,6 +703,16 @@
             bookings[id].status = status;
             if (status === 'confirmed') {
                 bookings[id].is_accepted = true;
+                bookings[id].is_rejected = false;
+                if (isPrivateRequestItem(bookings[id])) {
+                    bookings[id].private_status = 'approved';
+                }
+            } else if (status === 'rejected') {
+                bookings[id].is_rejected = true;
+                if (isPrivateRequestItem(bookings[id])) {
+                    bookings[id].private_status = 'rejected';
+                    bookings[id].request_status = 'rejected';
+                }
             }
             if (note !== undefined) bookings[id].admin_note = note;
         }
@@ -687,7 +723,7 @@
 
         var typeCell = row.querySelector('.js-class-type-cell');
         if (typeCell && bookings[id]) {
-            typeCell.innerHTML = renderClassTypeCell(bookings[id]);
+            typeCell.innerHTML = renderClassTypeCell(bookings[id], id);
         }
 
         var badge = row.querySelector('.status-badge');
@@ -742,6 +778,8 @@
                 }
 
                 setBookingStatus(id, 'confirmed', note);
+                bookingOrder = getSortedBookingIds(bookings);
+                rebuildTableRows();
                 render();
                 closeModal(receiptModal);
                 toast(bookings[id].display_id + ' payment approved.');
@@ -804,6 +842,8 @@
                     bookings[id].rejection_category = category;
                 }
                 setBookingStatus(id, 'rejected', reason);
+                bookingOrder = getSortedBookingIds(bookings);
+                rebuildTableRows();
                 render();
                 closeModal(receiptModal);
                 toast(bookings[id].display_id + (wasPrivateReq ? ' private request rejected.' : ' payment rejected.'));
@@ -822,7 +862,7 @@
 
         fillFields(detailModal, item);
         if (detailClassType) {
-            detailClassType.innerHTML = renderClassTypeCell(item);
+            detailClassType.innerHTML = renderClassTypeCell(item, id);
         }
         if (detailStatus) {
             detailStatus.className = 'status-badge status-badge--static status-badge--' + item.status;
@@ -885,7 +925,7 @@
                 '<td>' + escapeHtml(b.display_id || b.id) + '</td>' +
                 '<td>' + escapeHtml(b.name) + '</td>' +
                 '<td>' + escapeHtml(b.class_name) + '<br>' + escapeHtml(b.level) + '</td>' +
-                '<td class="js-class-type-cell">' + renderClassTypeCell(b) + '</td>' +
+                '<td class="js-class-type-cell">' + renderClassTypeCell(b, id) + '</td>' +
                 '<td>' + renderDateCell(b) + '</td>' +
                 '<td>' + escapeHtml(b.medical) + '</td>' +
                 '<td><button type="button" class="status-badge status-badge--' + escapeHtml(b.status) + ' js-open-receipt" data-id="' + escapeHtml(b.id) + '" aria-haspopup="dialog">' + escapeHtml(badgeLabel) + '</button></td>' +

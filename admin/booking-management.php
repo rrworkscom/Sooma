@@ -23,9 +23,46 @@ require_once file_exists($serviceInIncludes) ? $serviceInIncludes : $serviceInAp
 
 $dashboardData = getDashboardPayload($pdo, $_SESSION['csrf_token']);
 
-function book_is_req_private(string $id, array $item): bool
+function book_is_private_waiting_action(string $id, array $item): bool
 {
-    return stripos($id, 'req-') === 0 || !empty($item['is_private_request']);
+    $resolvedId     = $id !== '' ? $id : (string) ($item['id'] ?? '');
+    $uiStatus       = strtolower(trim((string) ($item['status'] ?? '')));
+    $isPrivateReq   = stripos($resolvedId, 'req-') === 0 || !empty($item['is_private_request']);
+    $rawType        = trim((string) ($item['class_type'] ?? $item['type_class'] ?? $item['type'] ?? ''));
+    $isPrivateClass = strcasecmp($rawType, 'private') === 0;
+
+    if (in_array($uiStatus, ['confirmed', 'rejected', 'cancelled', 'canceled', 'expired', 'completed'], true)) {
+        return false;
+    }
+
+    $reqStatus = '';
+    foreach (['private_status', 'booking_status', 'request_status', 'approval_status'] as $key) {
+        $val = strtolower(trim((string) ($item[$key] ?? '')));
+        if ($val !== '') {
+            $reqStatus = $val;
+            break;
+        }
+    }
+
+    if ($isPrivateReq) {
+        if (in_array($reqStatus, [
+            'accepted', 'approved', 'confirmed', 'completed',
+            'rejected', 'cancelled', 'canceled', 'expired',
+            'waiting_payment', 'waiting_verification',
+        ], true)) {
+            return false;
+        }
+        if (!empty($item['is_accepted']) || !empty($item['private_accepted']) || !empty($item['is_rejected'])) {
+            return false;
+        }
+        return in_array($uiStatus, ['pending', 'check', ''], true);
+    }
+
+    if ($isPrivateClass) {
+        return $uiStatus === 'check' || $reqStatus === 'waiting_verification';
+    }
+
+    return false;
 }
 
 function book_extract_numeric_id(string $id): int
@@ -39,21 +76,18 @@ function book_extract_numeric_id(string $id): int
 if (!empty($dashboardData['bookings']) && is_array($dashboardData['bookings'])) {
     $rawBookings = $dashboardData['bookings'];
     uksort($rawBookings, function ($a, $b) use ($rawBookings): int {
-        $idA    = (string) $a;
-        $idB    = (string) $b;
-        $aIsReq = book_is_req_private($idA, (array) ($rawBookings[$a] ?? []));
-        $bIsReq = book_is_req_private($idB, (array) ($rawBookings[$b] ?? []));
+        $idA      = (string) $a;
+        $idB      = (string) $b;
+        $aWaiting = book_is_private_waiting_action($idA, (array) ($rawBookings[$a] ?? []));
+        $bWaiting = book_is_private_waiting_action($idB, (array) ($rawBookings[$b] ?? []));
 
-        // 1. Khusus req private (#REQ-...) selalu berada paling atas
-        if ($aIsReq && !$bIsReq) {
+        if ($aWaiting && !$bWaiting) {
             return -1;
         }
-        if (!$aIsReq && $bIsReq) {
+        if (!$aWaiting && $bWaiting) {
             return 1;
         }
 
-        // 2. Urutkan dari booking/request terbaru (ID terbesar) ke terlama;
-        //    Payment Receipt mengikuti urutan booking tanpa diprioritaskan ke atas.
         $numA = book_extract_numeric_id($idA);
         $numB = book_extract_numeric_id($idB);
         if ($numA !== $numB) {
@@ -80,38 +114,31 @@ function book_e(?string $val): string
     return htmlspecialchars((string) $val, ENT_QUOTES, 'UTF-8');
 }
 
-function book_is_private_accepted(array $b): bool
-{
-    $idStr        = (string) ($b['id'] ?? '');
-    $isPrivateReq = !empty($b['is_private_request']) || str_starts_with($idStr, 'req-');
-    $reqStatus    = strtolower(trim((string) ($b['private_status'] ?? $b['booking_status'] ?? $b['request_status'] ?? $b['approval_status'] ?? '')));
-
-    if (in_array($reqStatus, ['accepted', 'approved', 'confirmed', 'completed', 'waiting_payment', 'waiting_verification'], true)) {
-        return true;
-    }
-    if (!empty($b['is_accepted']) || !empty($b['private_accepted'])) {
-        return true;
-    }
-    if (!$isPrivateReq && $idStr !== '') {
-        return true;
-    }
-    return strtolower(trim((string) ($b['status'] ?? ''))) === 'confirmed';
-}
-
-function book_render_class_type(array $b): string
+function book_render_class_type(array $b, string $id = ''): string
 {
     $rawType = trim((string) ($b['class_type'] ?? $b['type_class'] ?? $b['type'] ?? 'Regular'));
     if ($rawType === '') {
         $rawType = 'Regular';
     }
     if (strcasecmp($rawType, 'private') === 0) {
-        if (book_is_private_accepted($b)) {
-            return '<span class="class-type-text" title="Private class (Accepted)">Private</span>';
+        $resolvedId = $id !== '' ? $id : (string) ($b['id'] ?? '');
+        if (book_is_private_waiting_action($resolvedId, $b)) {
+            return '<span class="class-type-text class-type-text--pending" title="Private class (Waiting for admin verification)">'
+                . '<span>Private</span>'
+                . '<i class="ph-bold ph-clock-countdown class-type-text__icon" aria-hidden="true"></i>'
+                . '</span>';
         }
-        return '<span class="class-type-text class-type-text--pending" title="Private class (Waiting for approval)">'
-            . '<span>Private</span>'
-            . '<i class="ph-bold ph-clock-countdown class-type-text__icon" aria-hidden="true"></i>'
-            . '</span>';
+
+        $statusKey = strtolower(trim((string) ($b['status'] ?? '')));
+        if ($statusKey === 'rejected') {
+            $title = 'Private class (Rejected)';
+        } elseif ($statusKey === 'pending') {
+            $title = 'Private class (Waiting for payment)';
+        } else {
+            $title = 'Private class (Accepted)';
+        }
+
+        return '<span class="class-type-text" title="' . book_e($title) . '">Private</span>';
     }
     return book_e(ucfirst(strtolower($rawType)));
 }
@@ -255,7 +282,7 @@ $jsVersion    = @filemtime(__DIR__ . '/assets/js/booking-management.js') ?: '4';
                     </tr>
                 </thead>
                 <tbody id="bookingsBody">
-                    <?php foreach ($bookingsList as $b):
+                    <?php foreach ($bookingsList as $bookingKey => $b):
                         $statusKey   = $b['status'];
                         $statusLabel = $dashboardData['statusLabels'][$statusKey] ?? ucfirst($statusKey);
                     ?>
@@ -266,7 +293,7 @@ $jsVersion    = @filemtime(__DIR__ . '/assets/js/booking-management.js') ?: '4';
                             <td><?= book_e($b['display_id']) ?></td>
                             <td><?= book_e($b['name']) ?></td>
                             <td><?= book_e($b['class_name']) ?><br><?= book_e($b['level']) ?></td>
-                            <td class="js-class-type-cell"><?= book_render_class_type($b) ?></td>
+                            <td class="js-class-type-cell"><?= book_render_class_type($b, (string) $bookingKey) ?></td>
                             <td><?= book_render_date_cell($b) ?></td>
                             <td><?= book_e($b['medical']) ?></td>
                             <td>
